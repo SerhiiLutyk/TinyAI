@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12B5A6"/>
+      <stop offset="0.55" stop-color="#0A8F94"/>
+      <stop offset="1" stop-color="#09647A"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#C9FFF7"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#bg)"/>
+  <path d="M118 52h20v20h-20z" fill="#FFFFFF" opacity="0.18"/>
+  <path d="M80 92h96a10 10 0 0 1 10 10v10H70v-10a10 10 0 0 1 10-10z" fill="url(#spark)"/>
+  <path d="M100 118h56l10 62a12 12 0 0 1-12 14h-52a12 12 0 0 1-12-14z" fill="#FFFFFF" opacity="0.92"/>
+  <path d="M112 118h12v78h-12z" fill="#0A8F94" opacity="0.35"/>
+  <path d="M136 118h10v78h-10z" fill="#0A8F94" opacity="0.35"/>
+  <path d="M170 150l6 14 14 6-14 6-6 14-6-14-14-6 14-6z" fill="#EAFFF9"/>
+  <path d="M88 66l4 9 9 4-9 4-4 9-4-9-9-4 9-4z" fill="#EAFFF9" opacity="0.9"/>
+  <circle cx="190" cy="92" r="6" fill="#EAFFF9" opacity="0.8"/>
+  <circle cx="68" cy="156" r="5" fill="#EAFFF9" opacity="0.55"/>
+</svg>

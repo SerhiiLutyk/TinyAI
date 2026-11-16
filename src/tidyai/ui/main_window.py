@@ -1,0 +1,112 @@
+"""Main Fluent window with the left navigation rail."""
+
+from __future__ import annotations
+
+import sys
+from contextlib import suppress
+
+from PySide6.QtGui import QGuiApplication
+from qfluentwidgets import FluentIcon, FluentWindow, NavigationItemPosition
+
+from tidyai.core.container import Services
+from tidyai.core.i18n import tr
+from tidyai.ui.icons import app_icon
+from tidyai.ui.pages.about import AboutPage
+from tidyai.ui.pages.assistant import AssistantPage
+from tidyai.ui.pages.cleaner import CleanerPage
+from tidyai.ui.pages.dashboard import DashboardPage
+from tidyai.ui.pages.history import HistoryPage
+from tidyai.ui.pages.optimizer import OptimizerPage
+from tidyai.ui.pages.settings import SettingsPage
+
+
+class MainWindow(FluentWindow):
+    """Top-level window.  Owns the page instances and the navigation rail."""
+
+    def __init__(self, services: Services, *, parent=None) -> None:
+        super().__init__(parent)
+        self.services = services
+        self.setWindowTitle("TidyAI")
+        self.setWindowIcon(app_icon())
+        self.resize(1260, 840)
+        self.setMinimumSize(1000, 650)
+
+        self.dashboard_page = DashboardPage(services)
+        self.cleaner_page = CleanerPage(services)
+        self.optimizer_page = OptimizerPage(services)
+        self.assistant_page = AssistantPage(services)
+        self.history_page = HistoryPage(services)
+        self.settings_page = SettingsPage(services)
+        self.about_page = AboutPage(services)
+
+        self.addSubInterface(self.dashboard_page, FluentIcon.HOME, tr("nav.dashboard"))
+        self.addSubInterface(self.cleaner_page, FluentIcon.BROOM, tr("nav.cleaner"))
+        self.addSubInterface(self.optimizer_page, FluentIcon.SPEED_HIGH, tr("nav.optimizer"))
+        self.addSubInterface(self.assistant_page, FluentIcon.ROBOT, tr("nav.assistant"))
+        self.addSubInterface(self.history_page, FluentIcon.HISTORY, tr("nav.history"))
+        self.addSubInterface(self.settings_page, FluentIcon.SETTING, tr("nav.settings"))
+        self.addSubInterface(
+            self.about_page,
+            FluentIcon.INFO,
+            tr("nav.about"),
+            NavigationItemPosition.BOTTOM,
+        )
+
+        self.navigationInterface.setExpandWidth(232)
+        self.navigationInterface.setMinimumExpandWidth(1000)
+        self.navigationInterface.expand(useAni=False)
+        self.stackedWidget.setContentsMargins(0, 0, 0, 0)
+        self.stackedWidget.currentChanged.connect(self._on_page_changed)
+
+        if sys.platform == "win32":
+            with suppress(Exception):  # pragma: no cover - Win10 without Mica
+                self.setMicaEffectEnabled(True)
+
+        self._center_on_screen()
+        self._pages = {
+            "dashboard": self.dashboard_page,
+            "cleaner": self.cleaner_page,
+            "optimizer": self.optimizer_page,
+            "assistant": self.assistant_page,
+            "history": self.history_page,
+            "settings": self.settings_page,
+            "about": self.about_page,
+        }
+        self.setStyleSheet(
+            "QWidget#pageContent { background: transparent; }"
+            "QScrollArea#pageScroll { background: transparent; }"
+        )
+        self.dashboard_page.on_shown()
+
+    # ------------------------------------------------------------------
+    def _center_on_screen(self) -> None:
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:  # pragma: no cover - headless without screen
+            return
+        geometry = screen.availableGeometry()
+        self.move(
+            geometry.center().x() - self.width() // 2,
+            geometry.center().y() - self.height() // 2,
+        )
+
+    def _on_page_changed(self, index: int) -> None:
+        page = self.stackedWidget.widget(index)
+        if page is not None and hasattr(page, "on_shown"):
+            page.on_shown()
+
+    def show_page(self, name: str) -> None:
+        page = self._pages.get(name)
+        if page is not None:
+            self.switchTo(page)
+
+    def page(self, name: str) -> object:
+        return self._pages.get(name)
+
+    def retranslate(self) -> None:
+        for page in self._pages.values():
+            if hasattr(page, "retranslate"):
+                page.retranslate()
+
+    def closeEvent(self, event) -> None:
+        self.services.bus.publish("app.closing")
+        super().closeEvent(event)
