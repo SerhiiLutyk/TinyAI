@@ -7,7 +7,9 @@ AI provider, clock...).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from tidyai.core.config import AppConfig, ConfigStore
 from tidyai.core.db import Database
@@ -19,6 +21,9 @@ class Services:
     store: ConfigStore
     db: Database
     bus: EventBus = field(default_factory=EventBus)
+    # Optional injection points used by tests and the demo/screenshot scripts.
+    collector: object | None = None
+    startup_loader: Callable[..., Any] | None = None
 
     @property
     def config(self) -> AppConfig:

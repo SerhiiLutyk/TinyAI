@@ -53,7 +53,27 @@ produces tofu boxes in grabbed images. `scripts/make_screenshots.py` therefore
 uses the native platform, moves the window on-screen, and grabs each page. Tests
 still use `offscreen` (they assert behaviour, not pixels).
 
-## D-008 — Safety layer is built before any deletion code
+## D-008 — Health score weighting and the SMART cap
+
+The five components and their thresholds are documented in
+`src/tidyai/system/health.py` and `docs/HEALTH.md`. Unknown data is neutral, not
+perfect (junk: 15/20, SMART: 7/10). A failing SMART prediction caps the total at
+40 so a dying disk can never be presented as "excellent".
+
+## D-009 — Startup impact is a heuristic hint only
+
+`estimate_impact()` is used for the UI badge and the prompt, never for safety
+decisions. It is deliberately simple (known heavy tokens → high) and documented
+as such, because a wrong impact label cannot cause harm.
+
+## D-010 — WMI first, PowerShell second, defaults last
+
+Hardware collection tries WMI (cheap when it works), falls back to one batched
+PowerShell/CIM call, then to `N/A`. Each failed section appends a warning that is
+logged and shown in the UI as availability, never as a crash.
+
+
+## D-012 — Safety layer is built before any deletion code
 
 `tidyai/safety/` has no imports from UI, scanner or AI. It is a pure, fully
 unit-tested module (100 % coverage gate) that answers one question: "given this

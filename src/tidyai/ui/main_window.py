@@ -57,6 +57,7 @@ class MainWindow(FluentWindow):
         self.navigationInterface.expand(useAni=False)
         self.stackedWidget.setContentsMargins(0, 0, 0, 0)
         self.stackedWidget.currentChanged.connect(self._on_page_changed)
+        services.bus.subscribe("navigate", self._handle_navigate)
 
         if sys.platform == "win32":
             with suppress(Exception):  # pragma: no cover - Win10 without Mica
@@ -98,6 +99,22 @@ class MainWindow(FluentWindow):
         page = self._pages.get(name)
         if page is not None:
             self.switchTo(page)
+
+    def _handle_navigate(self, payload: object) -> None:
+        """Navigate from a page or execute a page action (e.g. start a scan)."""
+        if isinstance(payload, str):
+            self.show_page(payload)
+            return
+        if not isinstance(payload, dict):
+            return
+        page_name = str(payload.get("page", ""))
+        self.show_page(page_name)
+        action = payload.get("action")
+        if isinstance(action, str) and page_name in self._pages:
+            page = self._pages[page_name]
+            callback = getattr(page, action, None)
+            if callable(callback):
+                callback()
 
     def page(self, name: str) -> object:
         return self._pages.get(name)

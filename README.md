@@ -12,7 +12,7 @@ executes anything.
 
 ## Status
 
-Phase 1 — application scaffold, configuration, database, i18n, Fluent shell.
+Phase 2 — system information collectors, health score and live dashboard.
 
 ## Quick start
 

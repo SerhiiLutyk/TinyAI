@@ -19,6 +19,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("TIDYAI_TESTING", "1")
 os.environ.setdefault("TIDYAI_OFFLINE", "1")
 
+from tests.support import FakeCollector, fake_startup_loader
 from tidyai.core.config import ConfigStore, InMemorySecretStore
 from tidyai.core.container import Services
 from tidyai.core.db import Database
@@ -53,7 +54,12 @@ def db(tmp_path: Path) -> Database:
 @pytest.fixture
 def services(store: ConfigStore, db: Database) -> Services:
     store.load()
-    return Services(store=store, db=db)
+    return Services(
+        store=store,
+        db=db,
+        collector=FakeCollector(),
+        startup_loader=fake_startup_loader,
+    )
 
 
 @pytest.fixture
