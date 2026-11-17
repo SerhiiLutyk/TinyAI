@@ -12,8 +12,10 @@ executes anything.
 
 ## Status
 
-Phase 3 — deterministic safety layer (allowlist, denylist, validation, undo,
-restore points) with a 100 % coverage gate.
+Phase 4 — read-only scanner, category review UI, trash-based cleanup with
+re-validation, dry run and audit trail.
+
+![Cleaner page](docs/screenshots/cleaner.png)
 
 ## Quick start
 

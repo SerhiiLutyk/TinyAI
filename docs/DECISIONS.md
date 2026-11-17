@@ -119,3 +119,36 @@ registered per `UndoKind` by the actions layer. This keeps the safety package
 free of filesystem, registry and UI dependencies, allows undo across restarts,
 and guarantees that an unknown or failing handler becomes an error message
 instead of a crash.
+
+## D-017 — Scan categories define *containers*, never the target itself
+
+A category owns a list of roots (cache directories) and optional file globs.
+The scanner enumerates the *children* of each root; deleting the root directory
+itself is never proposed. This prevents a UI bug or a stray selection from
+turning "clean the Temp folder" into "delete the Temp folder", and makes each
+candidate independently re-validatable immediately before deletion.
+
+## D-018 — Category roots are trusted allowlist entries
+
+`CleanerScanner` builds its own `SafetyPolicy` and registers every shipped
+category root with `add_root()`. Categories are code-reviewed, so they may
+legitimately point below soft-protected areas (`Windows\Temp`,
+`ProgramData\...\WER`). User-configured roots go through `add_user_root()` and
+the stricter `root_too_broad` rules. Hard denylist matches still win over both.
+
+## D-019 — Scanning never mutates and measures with `follow_symlinks=False`
+
+`measure_tree()` walks iteratively, skips reparse points and stops after a fixed
+entry budget. All sizes are estimates for the review screen; the authoritative
+check happens again in `CleanerService.clean()`. A path that disappears or
+becomes protected between scan and clean fails revalidation, is counted as
+skipped and is never touched; freed-space totals use the scan-time sizes and are
+reported as estimates.
+
+## D-020 — Dry run is a distinct execution path
+
+`clean(dry_run=True)` runs every validation and audit step but replaces the
+filesystem call with a "planned" audit row. It shares the same code path as the
+real cleanup, so a preview cannot disagree with what a real run would attempt.
+Dry-run results are never written back into the scan result.
+

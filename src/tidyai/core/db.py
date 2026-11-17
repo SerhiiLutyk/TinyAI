@@ -359,6 +359,14 @@ class Database:
     def mark_action_status(self, action_id: int, status: str) -> None:
         self.execute("UPDATE actions SET status = ? WHERE id = ?", (status, action_id))
 
+    def add_freed_bytes(self, scan_id: int, amount: int) -> None:
+        if scan_id <= 0 or amount <= 0:
+            return
+        self.execute(
+            "UPDATE scans SET freed_bytes = freed_bytes + ? WHERE id = ?",
+            (int(amount), scan_id),
+        )
+
     # -- AI telemetry ---------------------------------------------------
     def add_ai_request(
         self,

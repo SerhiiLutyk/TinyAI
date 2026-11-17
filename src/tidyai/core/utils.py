@@ -116,5 +116,19 @@ def open_in_explorer(path: Path | str) -> bool:
         return False
 
 
+def shorten_path(path: Path | str, *, parts: int = 3, ellipsis: str = "…") -> str:
+    """Compact a path for table cells while keeping its most specific part.
+
+    ``C:\\Users\\alex\\AppData\\Local\\Temp\\Chrome\\Cache`` becomes
+    ``…\\Temp\\Chrome\\Cache``.  Paths with few components are returned unchanged.
+    """
+    text = str(path)
+    normalised = text.replace("/", "\\")
+    components = [component for component in normalised.split("\\") if component]
+    if len(components) <= parts + (1 if normalised[:2].endswith(":") else 0):
+        return text
+    return f"{ellipsis}\\" + "\\".join(components[-parts:])
+
+
 def app_version() -> str:
     return __version__

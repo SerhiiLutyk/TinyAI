@@ -10,6 +10,8 @@ from qfluentwidgets import BodyLabel, CaptionLabel, StrongBodyLabel
 from tidyai.core.i18n import tr
 from tidyai.ui.theme import (
     RADIUS_M,
+    RISK_COLORS,
+    RISK_ICONS,
     SPACE_M,
     SPACE_S,
     accent_text,
@@ -54,6 +56,33 @@ class GlassCard(QFrame):
     @property
     def content(self) -> QVBoxLayout:
         return self._layout
+
+
+class RiskBadge(QLabel):
+    """Small coloured pill used for Safe / Review / Keep verdicts."""
+
+    def __init__(self, risk: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.set_risk(risk)
+
+    def set_risk(self, risk: str) -> None:
+        value = getattr(risk, "value", str(risk))
+        color = RISK_COLORS.get(value, "#8A949E")
+        icon = RISK_ICONS.get(value, "•")
+        self.setText(f"{icon} {tr(f'risk.{value}')}")
+        self.setToolTip(tr(f"risk.{value}_desc"))
+        self.setStyleSheet(
+            "QLabel {"
+            f"color: {color};"
+            f"background-color: {color}22;"
+            f"border: 1px solid {color}55;"
+            "border-radius: 9px;"
+            "padding: 2px 9px;"
+            "font-size: 11px;"
+            "font-weight: 600;"
+            "}"
+        )
 
 
 class IconBadge(QLabel):

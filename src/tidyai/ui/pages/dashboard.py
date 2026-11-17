@@ -36,7 +36,13 @@ from tidyai.system.health import HealthReport, compute_health
 from tidyai.system.models import SystemSnapshot
 from tidyai.system.startup import StartupEntry, collect_startup_entries
 from tidyai.ui.theme import RISK_COLORS, SPACE_M, accent_text, subtle_text
-from tidyai.ui.widgets.cards import GlassCard, IconBadge, InfoCard, ListRow, StatTile
+from tidyai.ui.widgets.cards import (
+    GlassCard,
+    IconBadge,
+    InfoCard,
+    ListRow,
+    StatTile,
+)
 from tidyai.ui.widgets.charts import HealthRing, MiniBar, SparklineChart
 from tidyai.ui.widgets.page import Page
 from tidyai.ui.widgets.workers import Worker

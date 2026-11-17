@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QLabel,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -110,7 +111,15 @@ class Page(QWidget):
             self.subtitle_label.setText(text)
 
 
-class SectionTitle(BodyLabel):
+class SectionTitle(QLabel):
+    """Small accent-coloured section heading.
+
+    ``qfluentwidgets.BodyLabel`` uses an overloaded ``__init__`` that dispatches
+    on the first argument and re-enters ``self.__init__``; subclassing it with a
+    custom constructor recurses.  A plain ``QLabel`` with an explicit style is
+    simpler and behaves identically here.
+    """
+
     def __init__(self, key: str, parent: QWidget | None = None) -> None:
         super().__init__(tr(key), parent)
         self.setStyleSheet(f"font-size: 16px; font-weight: 600; color: {accent_text()};")

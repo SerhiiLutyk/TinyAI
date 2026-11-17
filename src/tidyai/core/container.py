@@ -24,6 +24,7 @@ class Services:
     # Optional injection points used by tests and the demo/screenshot scripts.
     collector: object | None = None
     startup_loader: Callable[..., Any] | None = None
+    cleaner: object | None = None
 
     @property
     def config(self) -> AppConfig:

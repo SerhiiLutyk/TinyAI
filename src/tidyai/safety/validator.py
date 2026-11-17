@@ -215,8 +215,8 @@ class SafetyPolicy:
             return PathVerdict.deny(RejectReason.PATH_MISSING)
         return PathVerdict.allow(resolved)
 
-    def check_delete(self, path: Path | str) -> PathVerdict:
-        return self.check_path(path)
+    def check_delete(self, path: Path | str, *, require_exists: bool = False) -> PathVerdict:
+        return self.check_path(path, require_exists=require_exists)
 
     def check_tree(
         self,
