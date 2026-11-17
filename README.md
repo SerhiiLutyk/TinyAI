@@ -12,7 +12,8 @@ executes anything.
 
 ## Status
 
-Phase 2 — system information collectors, health score and live dashboard.
+Phase 3 — deterministic safety layer (allowlist, denylist, validation, undo,
+restore points) with a 100 % coverage gate.
 
 ## Quick start
 

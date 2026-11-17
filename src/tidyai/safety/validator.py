@@ -1,0 +1,345 @@
+"""Path and action validation — the single gate before any mutation.
+
+``SafetyPolicy.check_delete`` answers "may this exact path be removed?" and
+``validate_action`` answers "may this optimizer action run?".  Both are pure,
+deterministic and independent of the LLM.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+from tidyai.safety.allowlist import (
+    Allowlist,
+    RootDecision,
+    has_traversal,
+    is_drive_root,
+    is_unc,
+    normalize,
+    validate_root,
+)
+from tidyai.safety.denylist import Denylist, SystemPaths, is_within
+from tidyai.safety.models import (
+    ActionRequest,
+    ActionType,
+    ActionVerdict,
+    PathVerdict,
+    RejectReason,
+    TreeVerdict,
+)
+
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+DEFAULT_MAX_TREE_ENTRIES = 20_000
+
+# Fixed, audited power-plan GUIDs.  Duplicated from system.power on purpose:
+# the safety layer must not trust a value imported from the UI/system layer.
+ALLOWED_POWER_PLANS: frozenset[str] = frozenset(
+    {
+        "381b4222-f646-4c94-8f1b-2f1b8e1f5b6e",  # Balanced
+        "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",  # High performance
+        "a1841308-3541-4fab-bc81-f71556f20b4a",  # Power saver
+    }
+)
+
+_ACTION_PARAM_KEYS: dict[ActionType, frozenset[str]] = {
+    ActionType.DISABLE_STARTUP_ENTRY: frozenset(),
+    ActionType.SET_POWER_PLAN: frozenset({"guid"}),
+    ActionType.CLEAR_CATEGORY: frozenset(),
+    ActionType.SUGGEST_MANUAL: frozenset({"text"}),
+}
+
+
+class SafetyPolicy:
+    """Combines allowlist, denylist and reparse-point checks."""
+
+    def __init__(
+        self,
+        allowed_roots: Iterable[Path | str] = (),
+        *,
+        system: SystemPaths | None = None,
+        extra_protected: Iterable[Path] = (),
+        denylist: Denylist | None = None,
+    ) -> None:
+        self.denylist = denylist or Denylist(system, extra_protected=extra_protected)
+        self.allowlist = Allowlist()
+        self._rejected_roots: list[tuple[str, str]] = []
+        for root in allowed_roots:
+            self.add_root(root)
+
+    @property
+    def roots(self) -> tuple[Path, ...]:
+        return self.allowlist.roots
+
+    @property
+    def rejected_roots(self) -> tuple[tuple[str, str], ...]:
+        return tuple(self._rejected_roots)
+
+    def add_root(self, root: Path | str) -> RootDecision:
+        """Register a *trusted* root (shipped category definition).
+
+        Trusted roots may live below soft-protected OS areas (for example
+        ``C:/Windows/Temp``); hard deny rules still apply.
+        """
+        structural = validate_root(root)
+        if not structural.accepted or structural.path is None:
+            self._rejected_roots.append((str(root), structural.reason))
+            return structural
+        hard = self.denylist.hard_reason(structural.path)
+        if hard is not None:
+            decision = RootDecision(False, hard)
+            self._rejected_roots.append((str(root), hard))
+            return decision
+        added = self.allowlist.add(structural.path)
+        if not added.accepted:  # pragma: no cover - structural validation succeeded
+            self._rejected_roots.append((str(root), added.reason))
+        return added
+
+    def add_user_root(self, root: Path | str) -> RootDecision:
+        """Register a location typed in by the user.
+
+        User roots are held to a stricter standard than shipped categories:
+        they may not widen the blast radius to Windows, Program Files,
+        ProgramData, the profile itself, its ancestors or the AppData roots.
+        """
+        structural = validate_root(root)
+        if not structural.accepted or structural.path is None:
+            self._rejected_roots.append((str(root), structural.reason))
+            return structural
+        hard = self.denylist.hard_reason(structural.path)
+        if hard is not None:
+            self._rejected_roots.append((str(root), hard))
+            return RootDecision(False, hard)
+        broad = self._too_broad_reason(structural.path)
+        if broad is not None:
+            self._rejected_roots.append((str(root), broad))
+            return RootDecision(False, broad)
+        added = self.allowlist.add(structural.path)
+        if not added.accepted:  # pragma: no cover - structural validation succeeded
+            self._rejected_roots.append((str(root), added.reason))
+        return added
+
+    def remove_root(self, root: Path | str) -> bool:
+        return self.allowlist.remove(root)
+
+    def _too_broad_reason(self, root: Path) -> str | None:
+        soft = self.denylist.soft_reason(root)
+        if soft is not None:
+            return soft
+        profile = self.denylist.system.user_profile
+        if is_within(profile, root):
+            return str(RejectReason.ROOT_TOO_BROAD)
+        appdata = profile / "AppData"
+        for broad in (appdata, appdata / "Local", appdata / "LocalLow", appdata / "Roaming"):
+            if is_within(broad, root):
+                return str(RejectReason.ROOT_TOO_BROAD)
+        return None
+
+    # ------------------------------------------------------------------
+    def _reparse_component(self, path: Path) -> bool:
+        """True when any existing component of ``path`` is a symlink/junction."""
+        current = path
+        while True:
+            try:
+                info = os.lstat(current)
+            except OSError:
+                pass
+            else:
+                attributes = getattr(info, "st_file_attributes", 0)
+                if attributes & FILE_ATTRIBUTE_REPARSE_POINT:
+                    return True
+                if stat.S_ISLNK(info.st_mode):
+                    return True
+            parent = current.parent
+            if parent == current:
+                break
+            current = parent
+        return False
+
+    def _resolved_roots(self) -> list[Path]:
+        resolved: list[Path] = []
+        for root in self.allowlist.roots:
+            try:
+                resolved.append(root.resolve(strict=False))
+            except OSError:  # pragma: no cover - exotic broken volumes
+                resolved.append(root)
+        return resolved
+
+    def check_path(self, path: Path | str, *, require_exists: bool = False) -> PathVerdict:
+        raw = str(path).strip()
+        if not raw:
+            return PathVerdict.deny(RejectReason.EMPTY_PATH)
+        if is_unc(raw):
+            return PathVerdict.deny(RejectReason.NETWORK_PATH)
+        if has_traversal(raw):
+            return PathVerdict.deny(RejectReason.PATH_TRAVERSAL)
+        if not Path(raw).is_absolute():
+            return PathVerdict.deny(RejectReason.RELATIVE_PATH)
+
+        lexical = normalize(raw)
+        if is_drive_root(lexical):
+            return PathVerdict.deny(RejectReason.DRIVE_ROOT)
+
+        hard = self.denylist.hard_reason(lexical)
+        if hard is not None:
+            return PathVerdict.deny(hard)
+
+        if not self.allowlist.roots:
+            return PathVerdict.deny(RejectReason.NO_ALLOWED_ROOTS)
+        if not self.allowlist.contains(lexical):
+            return PathVerdict.deny(RejectReason.OUTSIDE_ALLOWLIST)
+
+        try:
+            resolved = lexical.resolve(strict=False)
+        except OSError:  # pragma: no cover - malformed path on exotic volumes
+            return PathVerdict.deny(RejectReason.PATH_MISSING)
+
+        if not self.allowlist.contains_resolved(resolved):
+            return PathVerdict.deny(RejectReason.SYMLINK_ESCAPE)
+
+        if self._reparse_component(lexical):
+            return PathVerdict.deny(RejectReason.REPARSE_POINT)
+
+        hard_resolved = self.denylist.hard_reason(resolved)
+        if hard_resolved is not None:
+            return PathVerdict.deny(hard_resolved)
+
+        soft = self.denylist.check(resolved, exceptions=self._resolved_roots())
+        if soft is not None:
+            return PathVerdict.deny(soft)
+
+        if require_exists and not resolved.exists():
+            return PathVerdict.deny(RejectReason.PATH_MISSING)
+        return PathVerdict.allow(resolved)
+
+    def check_delete(self, path: Path | str) -> PathVerdict:
+        return self.check_path(path)
+
+    def check_tree(
+        self,
+        path: Path | str,
+        *,
+        max_entries: int = DEFAULT_MAX_TREE_ENTRIES,
+    ) -> TreeVerdict:
+        """Validate a directory tree before a recursive operation.
+
+        Reparse points are never followed.  Locked entries become warnings (the
+        cleaner skips them); protected entries reject the operation.
+        """
+        root_verdict = self.check_delete(path)
+        if not root_verdict.allowed:
+            return TreeVerdict(
+                allowed=False,
+                checked=0,
+                rejected=((str(path), root_verdict.reason),),
+            )
+        root_path = normalize(path)
+        if root_path.is_file():
+            return TreeVerdict(allowed=True, checked=1)
+
+        rejected: list[tuple[str, str]] = []
+        warnings: list[str] = []
+        checked = 0
+        truncated = False
+        stack: list[Path] = [root_path]
+        while stack:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        checked += 1
+                        if checked > max_entries:
+                            truncated = True
+                            break
+                        entry_path = Path(entry.path)
+                        verdict = self.check_path(entry_path)
+                        if not verdict.allowed:
+                            rejected.append((str(entry_path), verdict.reason))
+                            continue
+                        try:
+                            is_dir = entry.is_dir(follow_symlinks=False)
+                        except OSError:
+                            is_dir = False
+                        if is_dir:
+                            stack.append(entry_path)
+            except PermissionError:
+                warnings.append(str(current))
+            except OSError as exc:  # pragma: no cover - transient filesystem race
+                warnings.append(f"{current}: {exc}")
+            if truncated:
+                break
+        return TreeVerdict(
+            allowed=not rejected and not truncated,
+            checked=checked,
+            rejected=tuple(rejected),
+            warnings=tuple(warnings),
+            truncated=truncated,
+        )
+
+
+def validate_power_plan_guid(guid: str) -> bool:
+    return guid.strip().lower() in ALLOWED_POWER_PLANS
+
+
+def _sanitize_text(value: Any, limit: int = 300) -> str:
+    text = str(value or "").strip()
+    cleaned = "".join(ch for ch in text if ch.isprintable() or ch in "\n\t")
+    return cleaned[:limit]
+
+
+def validate_action(
+    request: ActionRequest,
+    *,
+    startup_scopes: Mapping[str, str] | None = None,
+    category_ids: Iterable[str] | None = None,
+) -> ActionVerdict:
+    """Validate one optimizer action against the strict whitelist."""
+    scopes = startup_scopes or {}
+    categories = set(category_ids or ())
+    allowed_keys = _ACTION_PARAM_KEYS[request.type]
+    unexpected = set(request.params) - allowed_keys
+    if unexpected:
+        return ActionVerdict(False, f"unexpected_params:{','.join(sorted(unexpected))}")
+
+    if request.type is ActionType.DISABLE_STARTUP_ENTRY:
+        if not request.target_id:
+            return ActionVerdict(False, "missing_target")
+        scope = scopes.get(request.target_id)
+        if scope is None:
+            return ActionVerdict(False, "unknown_startup_entry")
+        if scope != "user":
+            return ActionVerdict(False, "machine_scope_forbidden")
+        return ActionVerdict(True, "allowed", request, {})
+
+    if request.type is ActionType.SET_POWER_PLAN:
+        guid = str(request.params.get("guid", "")).strip().lower()
+        if not validate_power_plan_guid(guid):
+            return ActionVerdict(False, "power_plan_not_allowed")
+        return ActionVerdict(True, "allowed", request, {"guid": guid})
+
+    if request.type is ActionType.CLEAR_CATEGORY:
+        if request.target_id not in categories:
+            return ActionVerdict(False, "unknown_category")
+        return ActionVerdict(True, "allowed", request, {})
+
+    # suggest_manual is never executed; it is only displayed.
+    text = _sanitize_text(request.params.get("text") or request.reason)
+    if not text:
+        return ActionVerdict(False, "empty_suggestion")
+    return ActionVerdict(True, "allowed", request, {"text": text})
+
+
+def validate_actions(
+    requests: Iterable[ActionRequest],
+    *,
+    startup_scopes: Mapping[str, str] | None = None,
+    category_ids: Iterable[str] | None = None,
+) -> list[ActionVerdict]:
+    categories = tuple(category_ids or ())
+    return [
+        validate_action(request, startup_scopes=startup_scopes, category_ids=categories)
+        for request in requests
+    ]

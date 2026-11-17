@@ -73,9 +73,49 @@ PowerShell/CIM call, then to `N/A`. Each failed section appends a warning that i
 logged and shown in the UI as availability, never as a crash.
 
 
+## D-011 — The denylist has two tiers, and hard rules ignore exceptions
+
+Hard rules (System32, `.git`, `.ssh`, browser profiles, cloud roots, personal
+folders) cannot be overridden by configuration. Soft rules (Windows, Program
+Files, ProgramData) exist because legitimate cache locations live there
+(`Windows\Temp`, WER); a category must register those subtrees as allowlist
+roots to clean them. A single flat denylist would either block all OS cleanup or
+allow a bad config to reach System32.
+
 ## D-012 — Safety layer is built before any deletion code
 
 `tidyai/safety/` has no imports from UI, scanner or AI. It is a pure, fully
 unit-tested module (100 % coverage gate) that answers one question: "given this
 path and this action, may we proceed?" Everything else depends on it, never the
 other way around.
+
+## D-013 — User-added roots are stricter than shipped category roots
+
+Shipped categories are reviewed with the code and may target caches below
+Windows/Program Files. A root typed into Settings is arbitrary input, so
+`add_user_root()` additionally rejects Windows, Program Files, ProgramData, the
+profile, its ancestors and the AppData containers (`root_too_broad`). Both paths
+still run the hard denylist, which no root can override.
+
+## D-014 — Reparse points are rejected, not followed
+
+A junction below an allowed cache folder could redirect a recursive delete into
+System32. Rather than resolving the link and trusting the target, the policy
+denies any path containing a component with the reparse attribute and walks
+trees with `follow_symlinks=False`. The trade-off is that a junctioned cache is
+skipped, which is safe and explainable.
+
+## D-015 — Restore points are best-effort and never block a cleanup
+
+`Checkpoint-Computer` needs administrator rights and System Protection enabled.
+TidyAI is not elevated as a whole; it reports `admin_required` /
+`checkpoint_failed` and continues with reversible (Recycle Bin) actions and undo
+records. Failure is surfaced in the UI, never swallowed.
+
+## D-016 — Undo records are pure data plus a handler registry
+
+`UndoRecord` is JSON-serialisable and can be stored in SQLite; revert logic is
+registered per `UndoKind` by the actions layer. This keeps the safety package
+free of filesystem, registry and UI dependencies, allows undo across restarts,
+and guarantees that an unknown or failing handler becomes an error message
+instead of a crash.
