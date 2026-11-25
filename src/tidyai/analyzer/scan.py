@@ -1,5 +1,7 @@
 """Read-only size scan that builds a browsable tree with bounded memory.
 
+Almost all of the time goes into Windows opening folders, so several threads
+walk the tree at once (the interpreter lock is released during those calls).
 Every folder keeps all its sub-folders but only its largest files; the rest are
 added up as one "other files" figure.  Links and junctions are never followed,
 so nothing is counted twice and the walk cannot loop.
@@ -9,15 +11,17 @@ from __future__ import annotations
 
 import heapq
 import os
-import stat
 import threading
 import time
-from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from operator import itemgetter
 from pathlib import Path
 
+from tidyai.analyzer.drive import threads_for
+
 _REPARSE = 0x400
+_DIRECTORY = 0x10
 FILES_PER_FOLDER = 40
 LARGEST_FILES = 200
 _PROGRESS_EVERY_S = 0.25
@@ -79,113 +83,185 @@ class AnalyzeProgress:
     current: str
 
 
+class _Tally:
+    """Counters owned by one thread, merged when the walk is over."""
+
+    def __init__(self) -> None:
+        self.files = 0
+        self.bytes = 0
+        self.denied = 0
+        self.current = ""
+        self.extensions: dict[str, list[int]] = {}
+        self.largest: list[tuple[int, int, DiskNode]] = []
+
+
+class _Walk:
+    """A shared stack of folders still to be listed."""
+
+    def __init__(self, root: DiskNode, location: str, cancel: threading.Event | None) -> None:
+        self.cancel = cancel
+        self.pending: list[tuple[DiskNode, str]] = [(root, location)]
+        self.active = 0
+        self.ready = threading.Condition()
+        self.finished = threading.Event()
+        self.error: BaseException | None = None
+
+    def run(self, tally: _Tally, files_per_folder: int) -> None:
+        try:
+            while True:
+                with self.ready:
+                    while not self.pending and self.active and not self.finished.is_set():
+                        self.ready.wait()
+                    cancelled = self.cancel is not None and self.cancel.is_set()
+                    if cancelled or not self.pending or self.finished.is_set():
+                        break
+                    folder, location = self.pending.pop()
+                    self.active += 1
+                found = _list_folder(folder, location, tally, files_per_folder)
+                with self.ready:
+                    self.pending.extend(found)
+                    self.active -= 1
+                    if found:
+                        self.ready.notify(len(found))
+                    elif not self.active and not self.pending:
+                        break
+        except BaseException as exc:  # pragma: no cover - re-raised by the caller
+            self.error = exc
+        # Whoever leaves first has seen that there is nothing more to do.
+        with self.ready:
+            self.finished.set()
+            self.ready.notify_all()
+
+
+def _list_folder(
+    folder: DiskNode, location: str, tally: _Tally, files_per_folder: int
+) -> list[tuple[DiskNode, str]]:
+    folders: list[tuple[DiskNode, str]] = []
+    files: list[tuple[int, str, float]] = []
+    total = 0
+    extensions = tally.extensions
+    try:
+        with os.scandir(location) as entries:
+            for entry in entries:
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    attributes = getattr(info, "st_file_attributes", None)
+                    if attributes is None:  # pragma: no cover - not Windows
+                        if entry.is_symlink():
+                            continue
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    elif attributes & _REPARSE:
+                        continue
+                    else:
+                        is_dir = bool(attributes & _DIRECTORY)
+                except OSError:
+                    tally.denied += 1
+                    continue
+                name = entry.name
+                if is_dir:
+                    child = DiskNode(name, True, modified=info.st_mtime, parent=folder)
+                    folder.children.append(child)
+                    folders.append((child, entry.path))
+                    continue
+                size = info.st_size
+                total += size
+                files.append((size, name, info.st_mtime))
+                dot = name.rfind(".")
+                suffix = name[dot:].lower() if dot > 0 else ""
+                bucket = extensions.get(suffix)
+                if bucket is None:
+                    extensions[suffix] = [size, 1]
+                else:
+                    bucket[0] += size
+                    bucket[1] += 1
+    except OSError:
+        tally.denied += 1
+
+    folder.size = total
+    folder.files = len(files)
+    if len(files) > files_per_folder:
+        files.sort(key=itemgetter(0), reverse=True)
+        rest = files[files_per_folder:]
+        folder.other_size = sum(item[0] for item in rest)
+        folder.other_files = len(rest)
+        del files[files_per_folder:]
+    largest = tally.largest
+    for size, name, modified in files:
+        node = DiskNode(name, False, size=size, files=1, modified=modified, parent=folder)
+        folder.children.append(node)
+        # ``id`` breaks ties so that nodes themselves are never compared.
+        if len(largest) < LARGEST_FILES:
+            heapq.heappush(largest, (size, id(node), node))
+        elif size > largest[0][0]:
+            heapq.heapreplace(largest, (size, id(node), node))
+    tally.files += folder.files
+    tally.bytes += total
+    tally.current = location
+    return folders
+
+
 def scan_tree(
     root: Path,
     *,
     progress: Callable[[AnalyzeProgress], None] | None = None,
     cancel: threading.Event | None = None,
     files_per_folder: int = FILES_PER_FOLDER,
+    threads: int | None = None,
 ) -> DiskScan:
-    """Walk ``root`` iteratively and aggregate sizes.  Nothing is modified."""
+    """Walk ``root`` and aggregate sizes.  Nothing is modified."""
     started = time.monotonic()
     top = DiskNode(name=str(root), is_dir=True, base=root)
-    stack = [(top, str(root))]
-    visited: list[DiskNode] = []
-    largest: list[tuple[int, int, DiskNode]] = []
-    extensions: dict[str, list[int]] = defaultdict(lambda: [0, 0])
-    denied = 0
-    seen_files = 0
-    seen_bytes = 0
-    reported = started
-    serial = 0
-    cancelled = False
+    walk = _Walk(top, str(root), cancel)
+    count = threads_for(root) if threads is None else max(1, threads)
+    tallies = [_Tally() for _ in range(count)]
+    workers = [
+        threading.Thread(target=walk.run, args=(tally, files_per_folder), daemon=True)
+        for tally in tallies
+    ]
+    for worker in workers:
+        worker.start()
+    while not walk.finished.wait(_PROGRESS_EVERY_S):
+        if progress is not None:
+            progress(
+                AnalyzeProgress(
+                    sum(tally.files for tally in tallies),
+                    sum(tally.bytes for tally in tallies),
+                    tallies[0].current,
+                )
+            )
+    for worker in workers:
+        worker.join()
+    if walk.error is not None:  # pragma: no cover - programming errors only
+        raise walk.error
 
-    while stack:
-        if cancel is not None and cancel.is_set():
-            cancelled = True
-            break
-        folder, location = stack.pop()
-        visited.append(folder)
-        kept: list[tuple[int, int, DiskNode]] = []
-        try:
-            with os.scandir(location) as entries:
-                for entry in entries:
-                    try:
-                        info = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        denied += 1
-                        continue
-                    attributes = getattr(info, "st_file_attributes", 0)
-                    if attributes & _REPARSE or stat.S_ISLNK(info.st_mode):
-                        continue
-                    if stat.S_ISDIR(info.st_mode):
-                        child = DiskNode(
-                            name=entry.name,
-                            is_dir=True,
-                            modified=info.st_mtime,
-                            parent=folder,
-                        )
-                        folder.children.append(child)
-                        stack.append((child, entry.path))
-                        continue
-                    size = info.st_size
-                    seen_files += 1
-                    seen_bytes += size
-                    folder.size += size
-                    folder.files += 1
-                    suffix = os.path.splitext(entry.name)[1].lower()  # noqa: PTH122
-                    bucket = extensions[suffix]
-                    bucket[0] += size
-                    bucket[1] += 1
-                    serial += 1
-                    # Build node objects only for files that may be listed.
-                    if len(kept) < files_per_folder or size > kept[0][0]:
-                        node = DiskNode(
-                            name=entry.name,
-                            is_dir=False,
-                            size=size,
-                            files=1,
-                            modified=info.st_mtime,
-                            parent=folder,
-                        )
-                        if len(kept) < files_per_folder:
-                            heapq.heappush(kept, (size, serial, node))
-                        else:
-                            dropped = heapq.heapreplace(kept, (size, serial, node))
-                            folder.other_size += dropped[0]
-                            folder.other_files += 1
-                        if len(largest) < LARGEST_FILES:
-                            heapq.heappush(largest, (size, serial, node))
-                        elif size > largest[0][0]:
-                            heapq.heapreplace(largest, (size, serial, node))
-                    else:
-                        folder.other_size += size
-                        folder.other_files += 1
-        except OSError:
-            denied += 1
-        folder.children.extend(node for _, _, node in kept)
-        if progress is not None and time.monotonic() - reported > _PROGRESS_EVERY_S:
-            reported = time.monotonic()
-            progress(AnalyzeProgress(seen_files, seen_bytes, location))
-
-    # Parents are visited before children, so reverse order aggregates upwards.
-    for folder in reversed(visited):
+    # Parents come before their children, so reverse order aggregates upwards.
+    folders = [top]
+    for folder in folders:  # the list grows while it is walked
+        folders.extend(child for child in folder.children if child.is_dir)
+    for folder in reversed(folders):
         if folder.parent is not None:
             folder.parent.size += folder.size
             folder.parent.files += folder.files
-    for folder in visited:
+    for folder in folders:
         folder.children.sort(key=lambda node: (-node.size, node.name.lower()))
 
+    extensions: dict[str, list[int]] = {}
+    for tally in tallies:
+        for suffix, (size, number) in tally.extensions.items():
+            bucket = extensions.setdefault(suffix, [0, 0])
+            bucket[0] += size
+            bucket[1] += number
     ranked = sorted(
-        ((name, size, count) for name, (size, count) in extensions.items()),
-        key=lambda row: -row[1],
+        ((name, size, number) for name, (size, number) in extensions.items()),
+        key=lambda row: (-row[1], row[0]),
     )
+    largest = heapq.nlargest(LARGEST_FILES, (item for tally in tallies for item in tally.largest))
     return DiskScan(
         root=top,
-        largest=tuple(node for _, _, node in sorted(largest, key=lambda row: -row[0])),
+        largest=tuple(node for _, _, node in largest),
         extensions=tuple(ranked[:60]),
-        denied=denied,
-        cancelled=cancelled,
+        denied=sum(tally.denied for tally in tallies),
+        cancelled=cancel is not None and cancel.is_set(),
         seconds=time.monotonic() - started,
     )
 

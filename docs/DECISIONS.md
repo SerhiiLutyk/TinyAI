@@ -221,3 +221,11 @@ is advisory and can only be stricter than the rules.
 
 Windows permanently deletes items larger than a drive's Recycle Bin limit. The
 limit is read before moving; such items are skipped and reported.
+
+## D-032 — The analyzer walks folders in several threads
+
+Profiling a real C: drive (1.2 million files) showed that most of the time is
+kernel time spent opening folders, which releases the interpreter lock. Solid
+state drives get eight threads, spinning disks two. Reading the NTFS file table
+directly would be faster still but needs administrator rights and a raw-volume
+parser, which is out of scope.

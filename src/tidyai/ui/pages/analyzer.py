@@ -84,21 +84,27 @@ class AnalyzerPage(Page):
     def _build_ui(self) -> None:
         self.admin = AdminButton(self.services)
         self.add_header_action(self.admin)
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(SPACE_S)
         self.target = ComboBox()
-        self.target.setMinimumWidth(170)
+        self.target.setMinimumWidth(200)
+        self.target.setMaximumWidth(420)
         for path in default_targets():
             self.target.addItem(path, userData=path)
-        self.add_header_action(self.target)
+        toolbar.addWidget(self.target, 1)
         self.browse_button = translated(PushButton(FluentIcon.FOLDER, ""), "analyzer.choose")
         self.browse_button.clicked.connect(self.choose_folder)
-        self.add_header_action(self.browse_button)
+        toolbar.addWidget(self.browse_button)
         self.scan_button = translated(PrimaryPushButton(FluentIcon.SEARCH, ""), "analyzer.scan")
         self.scan_button.clicked.connect(self.start_scan)
-        self.add_header_action(self.scan_button)
+        toolbar.addWidget(self.scan_button)
         self.cancel_button = translated(PushButton(FluentIcon.CLOSE, ""), "common.cancel")
         self.cancel_button.setVisible(False)
         self.cancel_button.clicked.connect(self._cancel_scan)
-        self.add_header_action(self.cancel_button)
+        toolbar.addWidget(self.cancel_button)
+        toolbar.addStretch(1)
+        self.body.addLayout(toolbar)
+        self.body.setSpacing(SPACE_S + 2)
 
         self.status_label = Label("analyzer.start_hint", "muted", wrap=True)
         self.status_label.setProperty("i18n", None)
@@ -127,6 +133,7 @@ class AnalyzerPage(Page):
         self.treemap = TreemapWidget()
         self.treemap.selected.connect(self.select)
         self.treemap.opened.connect(self.open_folder)
+        self.treemap.setMinimumHeight(130)
         column.addWidget(self.treemap, 2)
         self.tabs = SegmentedWidget()
         for name in TABS:
@@ -148,12 +155,13 @@ class AnalyzerPage(Page):
             view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
             view.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
             view.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-            table.setColumnWidth(1, 110)
-            table.setColumnWidth(2, 120)
+            table.setColumnWidth(1, 90)
+            table.setColumnWidth(2, 104)
             table.itemSelectionChanged.connect(lambda value=name: self._on_row(value))
             table.itemDoubleClicked.connect(lambda row, _column: self._on_double(row))
             self.tables[name] = table
             self.stack.addWidget(table)
+        self.stack.setMinimumHeight(110)
         column.addWidget(self.stack, 3)
         self._set_headers()
         return column
@@ -201,6 +209,7 @@ class AnalyzerPage(Page):
         scroll.setWidget(holder)
         holder.setAutoFillBackground(False)
         self.chat_scroll = scroll
+        scroll.setMinimumHeight(0)
         card.content.addWidget(scroll, 1)
 
         self.chips: list[PushButton] = []
@@ -208,6 +217,7 @@ class AnalyzerPage(Page):
         chip_column.setSpacing(4)
         for key in QUICK:
             chip = translated(PushButton(), key)
+            chip.setMinimumHeight(30)
             chip.clicked.connect(lambda _=False, value=key: self.ask(tr(value)))
             chip_column.addWidget(chip)
             self.chips.append(chip)
@@ -427,7 +437,9 @@ class AnalyzerPage(Page):
         has = node is not None and not self._busy
         self.explorer_button.setEnabled(node is not None)
         self.delete_button.setEnabled(has and node is not None and node.parent is not None)
-        fresh = not (node is not None and self._histories.get(str(node.path)))
+        fresh = node is not None and not self._histories.get(str(node.path))
+        for widget in (self.explorer_button, self.delete_button, self.input, self.send_button):
+            widget.setVisible(node is not None)
         for chip in self.chips:
             chip.setEnabled(has and not self._asking)
             chip.setVisible(fresh and not self._asking)

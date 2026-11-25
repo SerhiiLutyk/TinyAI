@@ -17,7 +17,7 @@ from tidyai.ai import AiAdvisor, Completion, GroqProvider, MockProvider, create_
 from tidyai.ai.local import schema_for
 from tidyai.ai.plan import build_explain_prompt
 from tidyai.ai.prompt import Prompt
-from tidyai.analyzer import AnalyzerService, Rect, describe, scan_tree, squarify
+from tidyai.analyzer import AnalyzerService, Rect, describe, drive, scan_tree, squarify
 from tidyai.analyzer.scan import remove_node
 from tidyai.app import acquire_instance
 from tidyai.core.config import LLMConfig, PrivacyConfig
@@ -123,6 +123,38 @@ def test_treemap_fills_the_area_proportionally() -> None:
         assert rect.y >= -1e-6 and rect.y + rect.h <= 400.001
     assert squarify([], Rect(0, 0, 1, 1)) == []
     assert squarify([1], Rect(0, 0, 0, 5))[0].area == 0
+
+
+@pytest.mark.parametrize("threads", [1, 2, 8])
+def test_threaded_scan_counts_everything_once(tmp_path: Path, threads: int) -> None:
+    root = tmp_path / "wide"
+    for outer in range(12):
+        for inner in range(6):
+            folder = root / f"d{outer}" / f"e{inner}"
+            folder.mkdir(parents=True)
+            (folder / "f.log").write_bytes(b"x" * (outer + 1))
+    scan = scan_tree(root, threads=threads)
+    assert scan.root.files == 72
+    assert scan.root.size == 6 * sum(range(1, 13))
+    assert scan.extensions == ((".log", scan.root.size, 72),)
+    assert [child.name for child in scan.root.children][:2] == ["d11", "d10"]
+    assert scan.largest[0].size == 12
+    assert scan.largest[0].path.is_file()
+    assert not scan.cancelled
+
+
+@pytest.mark.parametrize(("penalty", "wanted"), [(False, 8), (True, 2), (None, 4)])
+def test_thread_count_follows_the_drive(
+    monkeypatch: pytest.MonkeyPatch, penalty: bool | None, wanted: int
+) -> None:
+    monkeypatch.setattr(drive, "seek_penalty", lambda _path: penalty)
+    monkeypatch.setattr(drive.os, "cpu_count", lambda: 12)
+    assert drive.threads_for(Path("C:/")) == wanted
+
+
+def test_seek_penalty_never_raises(tmp_path: Path) -> None:
+    assert drive.seek_penalty(Path(tmp_path.anchor)) in (True, False, None)
+    assert drive.seek_penalty(Path("relative")) is None
 
 
 # -- knowledge -------------------------------------------------------------
