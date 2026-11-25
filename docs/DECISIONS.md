@@ -199,4 +199,7 @@ Bundling model weights and an inference runtime would add gigabytes to the
 executable and tie it to particular hardware. Ollama runs on a GPU or on the
 processor, so TidyAI only talks to `127.0.0.1`, constrains answers with a JSON
 schema, sends at most 25 candidates and recommends a model that fits. Without
-Ollama the rule engine answers, so no GPU or model is ever required.
+Ollama the rule engine answers, so no GPU or model is ever required. Live runs
+with `gemma3:4b` showed two weaknesses, handled in code: the answer language is
+restated in the system message, and the rule plan is appended to the model's
+optimizer plan.

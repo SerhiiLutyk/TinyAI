@@ -13,8 +13,14 @@ from pytestqt.qtbot import QtBot
 import tidyai.ui.widgets.local_model as card_module
 from tests.support import FakeCollector, make_snapshot
 from tidyai.ai import AiAdvisor, Candidate, ProviderError, create_provider, recommend_model
-from tidyai.ai.local import OllamaProvider, OllamaServer, PullProgress, schema_for
-from tidyai.ai.plan import build_chat_prompt
+from tidyai.ai.local import (
+    OllamaProvider,
+    OllamaServer,
+    PullProgress,
+    schema_for,
+    system_for,
+)
+from tidyai.ai.plan import PlanContext, build_chat_prompt
 from tidyai.core.config import LLMConfig, PrivacyConfig
 from tidyai.core.container import Services
 from tidyai.core.db import Database
@@ -81,7 +87,7 @@ def test_review_request_is_constrained_and_batched(db: Database) -> None:
     assert len(advice.verdicts) == 60  # the rest keep their rule verdict
     assert len(json.loads(sent["messages"][1]["content"])["candidates"]) == 25
     assert sent["stream"] is False
-    assert "verdicts" in sent["format"]["properties"]
+    assert sent["format"]["properties"]["verdicts"]["minItems"] == 25
 
 
 def test_schema_follows_the_task() -> None:
@@ -196,3 +202,19 @@ def test_settings_card_on_a_pc_without_graphics(
     card.download()
     qtbot.waitUntil(lambda: not card._busy and card.use_button.isVisibleTo(card), timeout=3000)
     assert services.config.llm.model == "gemma3:4b"
+
+
+@pytest.mark.parametrize(("language", "name"), [("uk", "Ukrainian"), ("en", "English")])
+def test_answer_language_is_restated(language: str, name: str) -> None:
+    prompt = build_chat_prompt("q", {}, language=language)
+    assert f"in {name}." in system_for(prompt)
+
+
+def test_local_plan_is_completed_by_rules(db: Database) -> None:
+    body = {"message": {"content": json.dumps({"summary": "s", "actions": []})}}
+    provider = ollama(lambda _request: httpx.Response(200, json=body))
+    advisor = AiAdvisor(db, provider, llm=LLMConfig(), privacy=PrivacyConfig())
+    plan = advisor.plan(PlanContext(mode="performance"))
+    assert plan.used_ai
+    assert plan.summary == "s"
+    assert plan.actions

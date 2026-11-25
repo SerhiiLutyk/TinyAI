@@ -8,6 +8,7 @@ the deterministic rules, exactly like any other unavailable provider.
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 from collections.abc import Callable, Mapping
@@ -107,15 +108,38 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
 }
 
 
-def schema_for(prompt: Prompt) -> dict[str, Any]:
-    """The JSON schema Ollama must follow; the answer is still validated again."""
+def _data(prompt: Prompt) -> dict[str, Any]:
     try:
         # A repair prompt appends text after the JSON data block.
         payload, _ = json.JSONDecoder().raw_decode(prompt.user)
-        task = str(payload.get("task", ""))
-    except (ValueError, AttributeError):
-        task = ""
-    return _SCHEMAS.get(task, _SCHEMAS["review"])
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def schema_for(prompt: Prompt) -> dict[str, Any]:
+    """The JSON schema Ollama must follow; the answer is still validated again."""
+    data = _data(prompt)
+    schema = _SCHEMAS.get(str(data.get("task", "")), _SCHEMAS["review"])
+    candidates = data.get("candidates")
+    if schema is not _SCHEMAS["review"] or not isinstance(candidates, list):
+        return schema
+    # Small models tend to stop early: require one verdict per candidate.
+    schema = copy.deepcopy(schema)
+    count = len(candidates)
+    schema["properties"]["verdicts"].update(minItems=count, maxItems=count)
+    return schema
+
+
+def system_for(prompt: Prompt) -> str:
+    """Small models copy the English examples unless the language is restated."""
+    language = "Ukrainian" if _data(prompt).get("language", "uk") == "uk" else "English"
+    reminder = (
+        "IMPORTANT: write every human-readable value "
+        f'("summary", "reason", "suggestions", "answer", "text") in {language}. '
+        "The examples above are in English only to show the format."
+    )
+    return "\n\n".join((prompt.system, reminder))
 
 
 # -- provider -----------------------------------------------------------------
@@ -151,7 +175,7 @@ class OllamaProvider:
             "stream": False,
             "format": schema_for(prompt),
             "messages": [
-                {"role": "system", "content": prompt.system},
+                {"role": "system", "content": system_for(prompt)},
                 {"role": "user", "content": prompt.user},
             ],
             "options": {

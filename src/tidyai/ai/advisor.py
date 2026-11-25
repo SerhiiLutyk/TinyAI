@@ -262,9 +262,14 @@ class AiAdvisor:
             prompt,
             lambda done: parse_plan(extract_json(done.text), provider=done.provider),
         )
-        if result is not None:
-            return result
         payload = build_plan_payload(context, self.privacy, language=language)
+        if result is not None:
+            if not getattr(self.provider, "local", False):
+                return result
+            # Small local models often miss obvious steps, so the rule plan is
+            # appended.  Duplicates are merged later; every action is validated.
+            rules = parse_plan(rule_plan(payload), provider="rules")
+            return replace(result, actions=result.actions + rules.actions)
         fallback = parse_plan(rule_plan(payload), provider="rules")
         return replace(fallback, used_ai=False, error=error)
 
