@@ -15,19 +15,33 @@ import json
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from typing import Any, TypeVar
 
 from loguru import logger
 from pydantic import ValidationError
 
 from tidyai.ai.base import AiProvider, Completion, ProviderError
 from tidyai.ai.models import Advice, Candidate, RawAdvice, Verdict
+from tidyai.ai.plan import (
+    Answer,
+    ChatReply,
+    Plan,
+    PlanContext,
+    build_chat_prompt,
+    build_plan_payload,
+    build_plan_prompt,
+    parse_plan,
+    rule_answer,
+    rule_plan,
+)
 from tidyai.ai.prompt import Prompt, build_prompt, sanitise_candidates, scrub_text
 from tidyai.core.config import LLMConfig, PrivacyConfig
 from tidyai.core.db import Database
 from tidyai.safety import RiskLevel, merge_verdict, parse_risk
 
+_ResultT = TypeVar("_ResultT")
 _CACHE_LIMIT = 64
 _CACHE_TTL_S = 600.0
 _FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
@@ -162,9 +176,7 @@ class AiAdvisor:
             task=task,
             extra_question=question,
         )
-        request_hash = hashlib.sha256(
-            f"{self.provider.name}|{self.provider.model}|{prompt.system}|{prompt.user}".encode()
-        ).hexdigest()
+        request_hash = self._hash(prompt)
         if not refresh:
             cached = self._cache_lookup(request_hash)
             if cached is not None:
@@ -231,6 +243,72 @@ class AiAdvisor:
 
     def clear_cache(self) -> None:
         self._cache.clear()
+
+    # -- optimizer and chat ---------------------------------------------
+    def preview_plan(self, context: PlanContext, *, language: str = "uk") -> Prompt:
+        return build_plan_prompt(context, self.privacy, language=language)
+
+    def plan(self, context: PlanContext, *, language: str = "uk") -> Plan:
+        """Ask for optimizer actions; fall back to the offline rules."""
+        prompt = build_plan_prompt(context, self.privacy, language=language)
+        result, error = self._ask(
+            prompt,
+            lambda done: parse_plan(extract_json(done.text), provider=done.provider),
+        )
+        if result is not None:
+            return result
+        payload = build_plan_payload(context, self.privacy, language=language)
+        fallback = parse_plan(rule_plan(payload), provider="rules")
+        return replace(fallback, used_ai=False, error=error)
+
+    def ask(self, question: str, context: Mapping[str, Any], *, language: str = "uk") -> Answer:
+        """Answer a free-form question.  The reply is text and nothing else."""
+        prompt = build_chat_prompt(question, context, language=language)
+        result, error = self._ask(
+            prompt,
+            lambda done: Answer(
+                text=ChatReply.model_validate(extract_json(done.text)).answer,
+                used_ai=True,
+                provider=done.provider,
+            ),
+        )
+        if result is not None:
+            return result
+        payload = {"question": question, "context": dict(context), "language": language}
+        return Answer(text=rule_answer(payload)["answer"], provider="rules", error=error)
+
+    def _ask(
+        self,
+        prompt: Prompt,
+        parse: Callable[[Completion], _ResultT],
+    ) -> tuple[_ResultT | None, str]:
+        """One request plus at most one repair attempt.  Never raises."""
+        request_hash = self._hash(prompt)
+        attempt = prompt
+        error = ""
+        for number in range(2):
+            try:
+                completion = self.provider.complete(attempt)
+            except ProviderError as exc:
+                error = scrub_text(str(exc), limit=300)
+                break
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.exception("AI provider raised an unexpected error")
+                error = type(exc).__name__
+                break
+            self._record(completion, request_hash, ok=True, error="repair" if number else "")
+            try:
+                return parse(completion), ""
+            except (AiParseError, ValidationError) as exc:
+                error = type(exc).__name__
+                attempt = self._repair_prompt(prompt, completion.text)
+        logger.warning("AI answer unavailable: {}", error)
+        self._record(None, request_hash, ok=False, error=error)
+        return None, error
+
+    def _hash(self, prompt: Prompt) -> str:
+        material = f"{self.provider.name}|{self.provider.model}|{prompt.system}|{prompt.user}"
+        return hashlib.sha256(material.encode()).hexdigest()
 
     # ------------------------------------------------------------------
     def _parse(

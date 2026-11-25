@@ -13,7 +13,18 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from tidyai.core.config import SafetyConfig
 from tidyai.safety import RiskLevel, SystemPaths
+
+
+def safe_exists(path: Path) -> bool:
+    """``Path.exists`` that treats "access denied" as present, never raising."""
+    try:
+        return path.exists()
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -27,9 +38,14 @@ class CleanCategory:
     files: tuple[Path, ...] = ()
     default_on: bool = False
     requires_admin: bool = False
+    # Name of a finder ("large", "duplicates", "empty_dirs").  Finder roots are
+    # user-selected folders and are held to the stricter user-root rules.
+    finder: str = ""
+    min_bytes: int = 0
+    min_age_days: int = 0
 
     def has_targets(self) -> bool:
-        return any(root.exists() for root in self.roots) or any(
+        return any(safe_exists(root) for root in self.roots) or any(
             expand_glob(pattern) for pattern in self.files
         )
 
@@ -179,6 +195,7 @@ def build_categories(
     environment: CleanEnvironment | None = None,
     *,
     enabled: Mapping[str, bool] | None = None,
+    safety: SafetyConfig | None = None,
 ) -> tuple[CleanCategory, ...]:
     """Return the shipped categories for this machine, in display order."""
     env = environment or CleanEnvironment.defaults()
@@ -186,7 +203,7 @@ def build_categories(
     windows = env.windows
     program_data = env.program_data
 
-    categories = (
+    categories: tuple[CleanCategory, ...] = (
         CleanCategory(
             id="temp",
             title_key="cleaner.category_temp",
@@ -291,8 +308,46 @@ def build_categories(
             requires_admin=True,
         ),
     )
+    if safety is not None:
+        categories += _finder_categories(safety)
     if enabled:
         return tuple(
             category for category in categories if enabled.get(category.id, True) is not False
         )
     return categories
+
+
+def _finder_categories(safety: SafetyConfig) -> tuple[CleanCategory, ...]:
+    large = _existing(Path(root) for root in safety.large_file_roots)
+    duplicates = _existing(Path(root) for root in safety.duplicate_roots)
+    return (
+        CleanCategory(
+            id="large",
+            title_key="cleaner.category_large",
+            description_key="cleaner.category_large_desc",
+            glyph="◫",
+            risk=RiskLevel.REVIEW,
+            roots=large,
+            finder="large",
+            min_bytes=safety.large_file_min_mb * 1024 * 1024,
+            min_age_days=safety.large_file_min_age_days,
+        ),
+        CleanCategory(
+            id="duplicates",
+            title_key="cleaner.category_duplicates",
+            description_key="cleaner.category_duplicates_desc",
+            glyph="⧉",
+            risk=RiskLevel.REVIEW,
+            roots=duplicates,
+            finder="duplicates",
+        ),
+        CleanCategory(
+            id="empty_dirs",
+            title_key="cleaner.category_empty_dirs",
+            description_key="cleaner.category_empty_dirs_desc",
+            glyph="▢",
+            risk=RiskLevel.REVIEW,
+            roots=large,
+            finder="empty_dirs",
+        ),
+    )

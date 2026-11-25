@@ -46,14 +46,16 @@ def setup_logging(*, debug: bool = False, log_directory: Path | None = None) -> 
         return log_path
 
     logger.remove()
-    logger.add(
-        sys.stderr,
-        level="DEBUG" if debug else "INFO",
-        colorize=True,
-        format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | "
-        "<cyan>{name}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
-        backtrace=debug,
-    )
+    # A windowed (PyInstaller) build has no console: ``sys.stderr`` is ``None``.
+    if sys.stderr is not None:
+        logger.add(
+            sys.stderr,
+            level="DEBUG" if debug else "INFO",
+            colorize=True,
+            format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | "
+            "<cyan>{name}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>",
+            backtrace=debug,
+        )
     logger.add(
         log_path,
         level="DEBUG" if debug else "INFO",

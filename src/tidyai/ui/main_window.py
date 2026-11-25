@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import sys
-from contextlib import suppress
-
-from PySide6.QtGui import QGuiApplication
-from qfluentwidgets import FluentIcon, FluentWindow, NavigationItemPosition
+from PySide6.QtGui import QColor, QGuiApplication
+from qfluentwidgets import FluentIcon, FluentWindow, NavigationItemPosition, qconfig
 
 from tidyai.core.container import Services
 from tidyai.core.i18n import tr
@@ -18,6 +15,7 @@ from tidyai.ui.pages.dashboard import DashboardPage
 from tidyai.ui.pages.history import HistoryPage
 from tidyai.ui.pages.optimizer import OptimizerPage
 from tidyai.ui.pages.settings import SettingsPage
+from tidyai.ui.theme import refresh_stylesheet
 
 
 class MainWindow(FluentWindow):
@@ -52,16 +50,17 @@ class MainWindow(FluentWindow):
             NavigationItemPosition.BOTTOM,
         )
 
-        self.navigationInterface.setExpandWidth(232)
+        self.navigationInterface.setExpandWidth(228)
         self.navigationInterface.setMinimumExpandWidth(1000)
         self.navigationInterface.expand(useAni=False)
         self.stackedWidget.setContentsMargins(0, 0, 0, 0)
         self.stackedWidget.currentChanged.connect(self._on_page_changed)
         services.bus.subscribe("navigate", self._handle_navigate)
 
-        if sys.platform == "win32":
-            with suppress(Exception):  # pragma: no cover - Win10 without Mica
-                self.setMicaEffectEnabled(True)
+        # A flat, designed background reads better than Mica behind the cards.
+        self.setMicaEffectEnabled(False)
+        self.setCustomBackgroundColor(QColor("#F3F5F9"), QColor("#0E1116"))
+        qconfig.themeChangedFinished.connect(refresh_stylesheet)
 
         self._center_on_screen()
         self._pages = {
@@ -73,10 +72,6 @@ class MainWindow(FluentWindow):
             "settings": self.settings_page,
             "about": self.about_page,
         }
-        self.setStyleSheet(
-            "QWidget#pageContent { background: transparent; }"
-            "QScrollArea#pageScroll { background: transparent; }"
-        )
         self.dashboard_page.on_shown()
 
     # ------------------------------------------------------------------
@@ -120,7 +115,10 @@ class MainWindow(FluentWindow):
         return self._pages.get(name)
 
     def retranslate(self) -> None:
-        for page in self._pages.values():
+        for name, page in self._pages.items():
+            item = self.navigationInterface.widget(page.objectName())
+            if item is not None:
+                item.setText(tr(f"nav.{name}"))
             if hasattr(page, "retranslate"):
                 page.retranslate()
 

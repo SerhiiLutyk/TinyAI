@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +39,7 @@ DEFAULT_MAX_TREE_ENTRIES = 20_000
 # the safety layer must not trust a value imported from the UI/system layer.
 ALLOWED_POWER_PLANS: frozenset[str] = frozenset(
     {
-        "381b4222-f646-4c94-8f1b-2f1b8e1f5b6e",  # Balanced
+        "381b4222-f694-41f0-9685-ff5bb260df2e",  # Balanced
         "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",  # High performance
         "a1841308-3541-4fab-bc81-f71556f20b4a",  # Power saver
     }
@@ -66,6 +66,7 @@ class SafetyPolicy:
     ) -> None:
         self.denylist = denylist or Denylist(system, extra_protected=extra_protected)
         self.allowlist = Allowlist()
+        self._resolved_cache: tuple[tuple[Path, ...], list[Path]] | None = None
         self._rejected_roots: list[tuple[str, str]] = []
         for root in allowed_roots:
             self.add_root(root)
@@ -160,12 +161,17 @@ class SafetyPolicy:
         return False
 
     def _resolved_roots(self) -> list[Path]:
+        """Resolved allowlist roots, recomputed only when the roots change."""
+        roots = self.allowlist.roots
+        if self._resolved_cache is not None and self._resolved_cache[0] == roots:
+            return self._resolved_cache[1]
         resolved: list[Path] = []
-        for root in self.allowlist.roots:
+        for root in roots:
             try:
                 resolved.append(root.resolve(strict=False))
             except OSError:  # pragma: no cover - exotic broken volumes
                 resolved.append(root)
+        self._resolved_cache = (roots, resolved)
         return resolved
 
     def check_path(self, path: Path | str, *, require_exists: bool = False) -> PathVerdict:
@@ -218,11 +224,39 @@ class SafetyPolicy:
     def check_delete(self, path: Path | str, *, require_exists: bool = False) -> PathVerdict:
         return self.check_path(path, require_exists=require_exists)
 
+    def _child_reason(
+        self,
+        entry: os.DirEntry[str],
+        path: Path,
+        resolved: Path,
+        exceptions: list[Path],
+    ) -> str | None:
+        """Validate a child of an already validated directory.
+
+        The parent is inside the allowlist and has no reparse component, so a
+        plain child resolves to ``resolved_parent / name`` and only the deny
+        rules remain.  Anything that might be a link takes the full check.
+        """
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:
+            plain = False
+        else:
+            attributes = getattr(info, "st_file_attributes", 0)
+            plain = not (attributes & FILE_ATTRIBUTE_REPARSE_POINT) and not stat.S_ISLNK(
+                info.st_mode
+            )
+        if not plain:
+            verdict = self.check_path(path)
+            return None if verdict.allowed else verdict.reason
+        return self.denylist.check(resolved, exceptions=exceptions)
+
     def check_tree(
         self,
         path: Path | str,
         *,
         max_entries: int = DEFAULT_MAX_TREE_ENTRIES,
+        should_stop: Callable[[], bool] | None = None,
     ) -> TreeVerdict:
         """Validate a directory tree before a recursive operation.
 
@@ -244,27 +278,30 @@ class SafetyPolicy:
         warnings: list[str] = []
         checked = 0
         truncated = False
-        stack: list[Path] = [root_path]
+        exceptions = self._resolved_roots()
+        resolved_root = root_verdict.resolved or root_path
+        stack: list[tuple[Path, Path]] = [(root_path, resolved_root)]
         while stack:
-            current = stack.pop()
+            current, resolved_current = stack.pop()
             try:
                 with os.scandir(current) as entries:
                     for entry in entries:
                         checked += 1
-                        if checked > max_entries:
+                        if checked > max_entries or (should_stop is not None and should_stop()):
                             truncated = True
                             break
                         entry_path = Path(entry.path)
-                        verdict = self.check_path(entry_path)
-                        if not verdict.allowed:
-                            rejected.append((str(entry_path), verdict.reason))
+                        resolved = resolved_current / entry_path.name
+                        reason = self._child_reason(entry, entry_path, resolved, exceptions)
+                        if reason is not None:
+                            rejected.append((str(entry_path), reason))
                             continue
                         try:
                             is_dir = entry.is_dir(follow_symlinks=False)
                         except OSError:
                             is_dir = False
                         if is_dir:
-                            stack.append(entry_path)
+                            stack.append((entry_path, resolved))
             except PermissionError:
                 warnings.append(str(current))
             except OSError as exc:  # pragma: no cover - transient filesystem race

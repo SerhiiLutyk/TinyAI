@@ -7,27 +7,22 @@ store (Windows Credential Manager in production, an in-memory fake in tests).
 
 from __future__ import annotations
 
-from typing import cast
-
 from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
-    QListWidget,
     QListWidgetItem,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
-    BodyLabel,
-    CaptionLabel,
     ColorPickerButton,
     ComboBox,
     DoubleSpinBox,
-    InfoBar,
-    InfoBarPosition,
     LineEdit,
+    ListWidget,
     MessageBox,
     PasswordLineEdit,
     PushButton,
@@ -53,9 +48,9 @@ from tidyai.core.config import (
 from tidyai.core.container import Services
 from tidyai.core.i18n import configure, tr
 from tidyai.safety import RiskLevel, SafetyPolicy
-from tidyai.ui.theme import SPACE_M, SPACE_S, accent_text, apply_theme, subtle_text
-from tidyai.ui.widgets.cards import GlassCard
-from tidyai.ui.widgets.page import Page, SectionTitle
+from tidyai.ui.theme import ACCENT_PRESETS, SPACE_M, SPACE_S, apply_theme
+from tidyai.ui.widgets.cards import Card, Label, translated
+from tidyai.ui.widgets.page import Page
 from tidyai.ui.widgets.payload_dialog import PayloadPreviewDialog
 from tidyai.ui.widgets.workers import Worker
 
@@ -104,17 +99,13 @@ class SettingRow(QWidget):
         layout.setSpacing(SPACE_M)
         texts = QVBoxLayout()
         texts.setSpacing(2)
-        self.title_label = BodyLabel(tr(title_key))
-        self.title_label.setStyleSheet("font-size: 14px;")
+        self.title_label = Label(title_key, "body", wrap=True)
         texts.addWidget(self.title_label)
-        self.description_label: CaptionLabel | None = None
+        self.description_label: Label | None = None
         if description_key:
-            self.description_label = CaptionLabel(tr(description_key))
-            self.description_label.setWordWrap(True)
-            self.description_label.setStyleSheet(f"color: {subtle_text()};")
+            self.description_label = Label(description_key, "caption", wrap=True)
             texts.addWidget(self.description_label)
         layout.addLayout(texts, 1)
-        control.setMinimumWidth(control.minimumSizeHint().width())
         layout.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
         self.control = control
 
@@ -137,12 +128,14 @@ class SettingsPage(Page):
         self._build_safety_section()
         self._build_appearance_section()
         self._build_footer()
+        self._translate_switches()
         self._load_values()
 
     # -- construction ---------------------------------------------------
-    def _card(self, title_key: str) -> tuple[GlassCard, QVBoxLayout]:
-        card = GlassCard(padding=20)
-        card.content.addWidget(SectionTitle(title_key))
+    def _card(self, title_key: str) -> tuple[Card, QVBoxLayout]:
+        card = Card(padding=22)
+        card.content.addWidget(Label(title_key, "heading"))
+        card.content.addSpacing(SPACE_S)
         column = QVBoxLayout()
         column.setSpacing(SPACE_M)
         card.content.addLayout(column)
@@ -196,8 +189,7 @@ class SettingsPage(Page):
         key_layout.addWidget(self.save_key_button, 0)
         self._row(column, "settings.api_key", key_row, "settings.api_key_hint")
 
-        self.key_status = CaptionLabel("")
-        self.key_status.setStyleSheet(f"color: {subtle_text()};")
+        self.key_status = Label(role="caption", wrap=True)
         column.addWidget(self.key_status)
 
         self.timeout_spin = DoubleSpinBox()
@@ -209,14 +201,10 @@ class SettingsPage(Page):
         self._row(column, "settings.timeout", self.timeout_spin)
 
         self.offline_switch = SwitchButton()
-        self.offline_switch.setOnText(tr("common.enabled"))
-        self.offline_switch.setOffText(tr("common.disabled"))
         self.offline_switch.checkedChanged.connect(self._on_offline_changed)
         self._row(column, "settings.offline_mode", self.offline_switch, "settings.offline_hint")
 
         self.preview_switch = SwitchButton()
-        self.preview_switch.setOnText(tr("common.enabled"))
-        self.preview_switch.setOffText(tr("common.disabled"))
         self.preview_switch.checkedChanged.connect(self._persist)
         self._row(column, "settings.always_preview", self.preview_switch)
 
@@ -231,9 +219,7 @@ class SettingsPage(Page):
         actions.addStretch(1)
         column.addLayout(actions)
 
-        self.llm_status = CaptionLabel("")
-        self.llm_status.setWordWrap(True)
-        self.llm_status.setStyleSheet(f"color: {subtle_text()};")
+        self.llm_status = Label(role="caption", wrap=True)
         column.addWidget(self.llm_status)
 
     def _build_privacy_section(self) -> None:
@@ -296,14 +282,9 @@ class SettingsPage(Page):
         self.large_size_spin.valueChanged.connect(self._persist)
         self._row(column, "settings.large_file_size", self.large_size_spin)
 
-        roots_header = BodyLabel(tr("settings.extra_roots"))
-        roots_header.setStyleSheet("font-size: 14px;")
-        column.addWidget(roots_header)
-        hint = CaptionLabel(tr("settings.extra_roots_hint"))
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {subtle_text()};")
-        column.addWidget(hint)
-        self.roots_list = QListWidget()
+        column.addWidget(Label("settings.extra_roots", "body"))
+        column.addWidget(Label("settings.extra_roots_hint", "caption", wrap=True))
+        self.roots_list = ListWidget()
         self.roots_list.setMinimumHeight(96)
         column.addWidget(self.roots_list)
         roots_actions = QHBoxLayout()
@@ -316,6 +297,22 @@ class SettingsPage(Page):
         roots_actions.addWidget(self.remove_root_button)
         roots_actions.addStretch(1)
         column.addLayout(roots_actions)
+
+        column.addWidget(Label("settings.search_roots", "body"))
+        column.addWidget(Label("settings.search_roots_hint", "caption", wrap=True))
+        self.search_list = ListWidget()
+        self.search_list.setMinimumHeight(96)
+        column.addWidget(self.search_list)
+        search_actions = QHBoxLayout()
+        search_actions.setSpacing(SPACE_S)
+        self.add_search_button = translated(PushButton(), "settings.add_folder")
+        self.add_search_button.clicked.connect(self.add_search_root)
+        self.remove_search_button = translated(PushButton(), "settings.remove_folder")
+        self.remove_search_button.clicked.connect(self.remove_search_root)
+        search_actions.addWidget(self.add_search_button)
+        search_actions.addWidget(self.remove_search_button)
+        search_actions.addStretch(1)
+        column.addLayout(search_actions)
 
     def _build_appearance_section(self) -> None:
         _card, column = self._card("settings.appearance")
@@ -340,7 +337,24 @@ class SettingsPage(Page):
             enableAlpha=False,
         )
         self.accent_button.colorChanged.connect(self._on_accent_changed)
-        self._row(column, "settings.accent", self.accent_button)
+        accents = QWidget()
+        swatches = QHBoxLayout(accents)
+        swatches.setContentsMargins(0, 0, 0, 0)
+        swatches.setSpacing(SPACE_S)
+        for value in ACCENT_PRESETS:
+            swatch = QPushButton()
+            swatch.setFixedSize(26, 26)
+            swatch.setCursor(Qt.CursorShape.PointingHandCursor)
+            swatch.setToolTip(value)
+            swatch.setAccessibleName(value)
+            swatch.setStyleSheet(
+                f"QPushButton {{ background: {value}; border: none; border-radius: 13px; }}"
+                "QPushButton:hover, QPushButton:focus { border: 2px solid white; }"
+            )
+            swatch.clicked.connect(lambda _=False, chosen=value: self.set_accent(chosen))
+            swatches.addWidget(swatch)
+        swatches.addWidget(self.accent_button)
+        self._row(column, "settings.accent", accents)
 
         self.animations_switch = SwitchButton()
         self.animations_switch.checkedChanged.connect(self._persist)
@@ -349,8 +363,7 @@ class SettingsPage(Page):
     def _build_footer(self) -> None:
         footer = QHBoxLayout()
         footer.setSpacing(SPACE_S)
-        self.saved_label = CaptionLabel("")
-        self.saved_label.setStyleSheet(f"color: {accent_text()};")
+        self.saved_label = Label(role="accent")
         self.reset_button = PushButton(tr("settings.reset_defaults"))
         self.reset_button.clicked.connect(self.reset_defaults)
         footer.addWidget(self.saved_label, 1)
@@ -388,6 +401,9 @@ class SettingsPage(Page):
             self.roots_list.clear()
             for root in safety.extra_allowlist_roots:
                 self.roots_list.addItem(QListWidgetItem(root))
+            self.search_list.clear()
+            for root in safety.large_file_roots:
+                self.search_list.addItem(QListWidgetItem(root))
             self.theme_combo.setCurrentIndex(self._index_of(THEME_ORDER, ui.theme))
             self.language_combo.setCurrentIndex(self._index_of(LANGUAGE_ORDER, ui.language))
             self.animations_switch.setChecked(ui.animations)
@@ -597,7 +613,7 @@ class SettingsPage(Page):
             policy = SafetyPolicy()
             decision = policy.add_user_root(folder)
             if not decision.accepted:
-                self.info("error", decision.reason)
+                self.info("error", tr("settings.folder_rejected", reason=decision.reason))
                 return
         except Exception as exc:  # pragma: no cover - defensive
             self.info("error", str(exc))
@@ -620,6 +636,37 @@ class SettingsPage(Page):
         self.services.save()
         self._flash_saved()
 
+    def set_accent(self, value: str) -> None:
+        self.accent_button.setColor(QColor(value))
+        self._on_accent_changed(QColor(value))
+
+    def add_search_root(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, tr("settings.add_folder"))
+        if not folder or folder in self._search_roots():
+            return
+        decision = SafetyPolicy().add_user_root(folder)
+        if not decision.accepted:
+            self.info("error", tr("settings.folder_rejected", reason=decision.reason))
+            return
+        self.search_list.addItem(QListWidgetItem(folder))
+        self._save_search_roots()
+
+    def remove_search_root(self) -> None:
+        row = self.search_list.currentRow()
+        if row >= 0:
+            self.search_list.takeItem(row)
+            self._save_search_roots()
+
+    def _search_roots(self) -> list[str]:
+        return [self.search_list.item(i).text() for i in range(self.search_list.count())]
+
+    def _save_search_roots(self) -> None:
+        roots = self._search_roots()
+        self.config.safety.large_file_roots = roots
+        self.config.safety.duplicate_roots = list(roots)
+        self.services.save()
+        self._flash_saved()
+
     def reset_defaults(self) -> None:
         box = MessageBox(tr("settings.reset_defaults"), tr("settings.reset_confirm"), self.window())
         if not box.exec():
@@ -635,29 +682,17 @@ class SettingsPage(Page):
 
     # -- misc -----------------------------------------------------------
     def advisor(self) -> AiAdvisor:
-        return cast(AiAdvisor, self.services.advisor or self.services.build_advisor())
+        return self.services.get_advisor()
 
-    def info(self, level: str, message: str) -> None:
-        parent = self.window()
-        kwargs = {
-            "title": tr("common.success") if level == "success" else tr("common.warning"),
-            "content": message,
-            "parent": parent,
-            "position": InfoBarPosition.TOP_RIGHT,
-            "duration": 4500,
-        }
-        if level == "success":
-            InfoBar.success(**kwargs)
-        elif level == "error":
-            kwargs["title"] = tr("common.error")
-            InfoBar.error(**kwargs)
-        else:
-            InfoBar.warning(**kwargs)
+    def _translate_switches(self) -> None:
+        for switch in self.findChildren(SwitchButton):
+            switch.setOnText(tr("common.enabled"))
+            switch.setOffText(tr("common.disabled"))
+            switch.label.setText(switch.onText if switch.isChecked() else switch.offText)
 
     def retranslate(self) -> None:
         super().retranslate()
-        for row in self._rows:
-            row.retranslate()
+        self._translate_switches()
         self.key_edit.setPlaceholderText(tr("settings.key_placeholder"))
         self.save_key_button.setText(tr("settings.save_key"))
         self.test_button.setText(tr("settings.test_connection"))

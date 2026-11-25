@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from tidyai.ai.models import Candidate
+from tidyai.ai.plan import rule_answer, rule_plan
 from tidyai.ai.prompt import Prompt
 from tidyai.safety import RiskLevel
 
@@ -98,6 +99,20 @@ _SENSITIVE_TOKENS = (
 )
 
 
+_REASONS_UK = {
+    "Already protected by the rule engine.": "Уже захищено локальними правилами.",
+    "Looks like personal or credential data; review manually.": (
+        "Схоже на особисті або облікові дані — перевірте вручну."
+    ),
+    "An executable or installer; check it before recycling.": (
+        "Програма чи інсталятор — перевірте перед видаленням."
+    ),
+    "Cache or temporary data; safe to recycle.": "Кеш або тимчасові дані — можна прибрати.",
+    "Matches a known cache location.": "Відоме розташування кешу.",
+    "Not enough context for an automatic decision.": ("Замало даних для автоматичного рішення."),
+}
+
+
 def _mock_verdict(candidate: Candidate) -> tuple[RiskLevel, str, float]:
     label = candidate.label.lower().strip()
     haystack = f"{candidate.label} {candidate.folder}".lower()
@@ -134,10 +149,17 @@ class MockProvider:
             payload = json.loads(prompt.user)
         except ValueError:  # pragma: no cover - prompt is always built by us
             payload = {}
-        language = str(payload.get("language", "uk")) if isinstance(payload, dict) else "uk"
+        payload = payload if isinstance(payload, dict) else {}
+        language = str(payload.get("language", "uk"))
+        if payload.get("task") == "optimize":
+            return self._reply(prompt, rule_plan(payload))
+        if payload.get("task") == "chat":
+            return self._reply(prompt, rule_answer(payload))
         verdicts = []
         for candidate in prompt.candidates:
             risk, reason, confidence = _mock_verdict(candidate)
+            if language == "uk":
+                reason = _REASONS_UK.get(reason, reason)
             verdicts.append(
                 {
                     "id": candidate.id,
@@ -156,10 +178,12 @@ class MockProvider:
             if language == "uk"
             else ["Review the items marked Review manually."]
         )
-        text = json.dumps(
-            {"summary": summary, "verdicts": verdicts, "suggestions": suggestions},
-            ensure_ascii=False,
+        return self._reply(
+            prompt, {"summary": summary, "verdicts": verdicts, "suggestions": suggestions}
         )
+
+    def _reply(self, prompt: Prompt, body: object) -> Completion:
+        text = json.dumps(body, ensure_ascii=False)
         return Completion(
             text=text,
             provider=self.name,

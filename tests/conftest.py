@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -75,3 +76,48 @@ def fake_tree(tmp_path: Path) -> Path:
     (root / "Cache" / "b.tmp").write_bytes(b"b" * 2048)
     shutil.copyfile(root / "Downloads" / "small.txt", root / "Downloads" / "small-copy.txt")
     return root
+
+
+@pytest.fixture(autouse=True)
+def filesystem_guard(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fail any test that would destroy something outside the pytest sandbox."""
+    sandbox = os.path.normcase(str(tmp_path_factory.getbasetemp().resolve()))
+
+    def check(path: object) -> None:
+        if isinstance(path, int):
+            return
+        # abspath on purpose: links must not be followed here.
+        target = os.path.normcase(os.path.abspath(os.fsdecode(path)))  # type: ignore[arg-type]  # noqa: PTH100
+        if not target.startswith(sandbox + os.sep):
+            pytest.fail(f"test tried to modify a path outside the sandbox: {target}")
+
+    def guard(module: object, name: str, count: int) -> None:
+        real = getattr(module, name)
+
+        def wrapper(*args: object, **kwargs: object) -> object:
+            # ``dir_fd`` calls are relative to an already checked directory.
+            if not kwargs.get("dir_fd"):
+                for argument in args[:count]:
+                    check(argument)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, wrapper)
+
+    for name in ("remove", "unlink", "rmdir"):
+        guard(os, name, 1)
+    for name in ("rename", "replace"):
+        guard(os, name, 2)
+    guard(shutil, "rmtree", 1)
+    guard(shutil, "move", 2)
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("test tried to use the real Recycle Bin or registry")
+
+    monkeypatch.setattr("tidyai.cleaner.service.send2trash", forbidden)
+    if sys.platform == "win32":
+        import winreg  # noqa: PLC0415
+
+        monkeypatch.setattr(winreg, "SetValueEx", forbidden)
+        monkeypatch.setattr(winreg, "DeleteValue", forbidden)

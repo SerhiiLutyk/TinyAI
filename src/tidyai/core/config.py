@@ -99,7 +99,7 @@ class UIConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     theme: ThemeName = "dark"
-    accent_color: str = "#0FA3A3"
+    accent_color: str = "#3B82F6"
     language: LanguageCode = "uk"
     animations: bool = True
     start_page: str = "dashboard"

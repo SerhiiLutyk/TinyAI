@@ -13,6 +13,8 @@ from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
+from tidyai.core.i18n import tr
+
 ASSETS_DIR = Path(__file__).parent / "assets"
 ICON_SVG = ASSETS_DIR / "tidyai.svg"
 
@@ -61,7 +63,7 @@ def splash_pixmap(width: int = 560, height: int = 300) -> QPixmap:
     painter.drawText(
         QRectF(196, 140, 340, 60),
         Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
-        "Safe, AI-assisted PC cleanup\nfor Windows",
+        tr("app.tagline"),
     )
     painter.setPen(QColor("#2A3B3F"))
     painter.drawLine(196, 214, 500, 214)
@@ -71,7 +73,7 @@ def splash_pixmap(width: int = 560, height: int = 300) -> QPixmap:
     painter.drawText(
         QRectF(196, 226, 340, 24),
         Qt.AlignmentFlag.AlignLeft,
-        "Loading system information…",
+        tr("common.loading"),
     )
     painter.end()
     return pixmap

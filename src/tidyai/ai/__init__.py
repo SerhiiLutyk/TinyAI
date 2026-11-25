@@ -23,6 +23,14 @@ from tidyai.ai.http_provider import (
     resolve_provider,
 )
 from tidyai.ai.models import Advice, Candidate, RawAdvice, RawVerdict, Verdict
+from tidyai.ai.plan import (
+    Answer,
+    OptimizeMode,
+    Plan,
+    PlanContext,
+    ProcessFact,
+    StartupFact,
+)
 from tidyai.ai.prompt import (
     Prompt,
     build_payload,
@@ -36,17 +44,23 @@ __all__ = [
     "AiAdvisor",
     "AiParseError",
     "AiProvider",
+    "Answer",
     "AnthropicProvider",
     "Candidate",
     "Completion",
     "GeminiProvider",
     "MockProvider",
     "OpenAIProvider",
+    "OptimizeMode",
+    "Plan",
+    "PlanContext",
+    "ProcessFact",
     "Prompt",
     "ProviderError",
     "ProviderUnavailableError",
     "RawAdvice",
     "RawVerdict",
+    "StartupFact",
     "Verdict",
     "build_payload",
     "build_prompt",

@@ -18,7 +18,7 @@ from tidyai.core.utils import is_windows
 _CREATE_NO_WINDOW = 0x08000000
 
 KNOWN_PLANS: dict[str, str] = {
-    "balanced": "381b4222-f646-4c94-8f1b-2f1b8e1f5b6e",
+    "balanced": "381b4222-f694-41f0-9685-ff5bb260df2e",
     "high_performance": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
     "power_saver": "a1841308-3541-4fab-bc81-f71556f20b4a",
     "ultimate_performance": "e9a42b02-d5df-448d-aa00-03f14749eb61",
@@ -26,10 +26,11 @@ KNOWN_PLANS: dict[str, str] = {
 
 PLAN_KEYS_BY_GUID: dict[str, str] = {guid.lower(): key for key, guid in KNOWN_PLANS.items()}
 
+# ``powercfg`` translates the label before the GUID ("GUID схемы питания:"), so
+# only the GUID itself and the optional name in parentheses are matched.
 _GUID_RE = re.compile(
-    r"GUID:\s*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\s*(?:\((.*)\))?",
-    re.IGNORECASE,
+    r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b\s*(?:\((.*)\))?"
 )
 
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[str] | None"]
@@ -107,6 +108,9 @@ def _default_runner(command: Sequence[str]) -> subprocess.CompletedProcess[str] 
             list(command),
             capture_output=True,
             text=True,
+            # Console tools answer in the OEM code page, not the ANSI one.
+            encoding="oem",
+            errors="replace",
             timeout=15,
             creationflags=_CREATE_NO_WINDOW,
             check=False,

@@ -152,3 +152,43 @@ filesystem call with a "planned" audit row. It shares the same code path as the
 real cleanup, so a preview cannot disagree with what a real run would attempt.
 Dry-run results are never written back into the scan result.
 
+
+## D-021 — AI envelopes are strict, plan actions are filtered one by one
+
+Verdict responses with unknown top-level fields are rejected (one repair
+attempt, then rules). In optimizer plans the envelope is strict too, but each
+action is validated separately, so one bad action does not discard the rest.
+
+## D-022 — Prompts are versioned Markdown templates
+
+`ai/prompts/*_v1.md` hold the instructions and few-shot examples. Data is always
+a separate JSON message.
+
+## D-023 — No elevation helper; the Recycle Bin is not emptied
+
+Administrator-only locations are reported as unavailable instead of relaunching
+anything elevated, which keeps the attack surface at zero. Emptying the Recycle
+Bin is permanent and therefore left to Windows. Both are deliberate deviations
+from the original brief.
+
+## D-024 — Startup entries are disabled by removal with a stored original
+
+The value (or shortcut) is removed and kept in the undo record. This is simple
+to audit and fully reversible from History.
+
+## D-025 — Finder categories use user-root rules and re-check their premise
+
+Large files, duplicates and empty folders search only user-selected folders, are
+never pre-selected and are verified again right before deletion.
+
+## D-026 — Tree checks use a fast path for plain children
+
+Once a directory is validated, children without a reparse attribute only need
+the deny rules. A real scan dropped from more than six minutes to about twenty
+seconds; links still take the full check.
+
+## D-027 — One application stylesheet instead of per-widget styles
+
+Widgets declare roles, so theme, accent and language switch live. Mica is off:
+a designed flat background reads better behind the cards. The default accent is
+blue (`#3B82F6`).

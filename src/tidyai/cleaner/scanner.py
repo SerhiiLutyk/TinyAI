@@ -20,7 +20,9 @@ from tidyai.cleaner.categories import (
     CleanEnvironment,
     build_categories,
     expand_glob,
+    safe_exists,
 )
+from tidyai.cleaner.finders import Limits, find_duplicates, find_empty_dirs, find_large_files
 from tidyai.cleaner.models import CleanGroup, CleanItem, ScanResult
 from tidyai.core.events import ScanProgress
 from tidyai.safety import SafetyPolicy
@@ -64,7 +66,10 @@ class CleanerScanner:
         policy = SafetyPolicy(system=self.environment.system_paths)
         for category in self.categories:
             for root in category.roots:
-                policy.add_root(root)
+                if category.finder:
+                    policy.add_user_root(root)
+                else:
+                    policy.add_root(root)
             for pattern in category.files:
                 policy.add_root(pattern.parent)
         return policy
@@ -132,19 +137,26 @@ class CleanerScanner:
         truncated = False
         seen: set[str] = set()
 
+        if category.finder:
+            return self._run_finder(category, Limits(deadline, cancel))
+
         for root in category.roots:
             if _is_cancelled(cancel):
                 break
             if time.monotonic() > deadline:
                 _add_error(errors, f"timeout: {root}")
                 break
-            if not root.exists():
+            if not safe_exists(root):
                 continue
-            verdict = self.policy.check_delete(root)
+            try:
+                verdict = self.policy.check_delete(root)
+            except PermissionError:
+                _add_error(errors, f"PermissionError: {root}")
+                continue
             if not verdict.allowed:
                 _add_error(errors, f"{verdict.reason}: {root}")
                 continue
-            if root.is_file():
+            if _is_file(root):
                 self._add_path(category, root, items, errors, seen)
                 continue
             try:
@@ -164,7 +176,7 @@ class CleanerScanner:
                     _add_error(errors, f"truncated: {root}")
                     break
                 entry_path = Path(entry.path)
-                failure = self._entry_rejection(entry_path, entry, errors)
+                failure = self._entry_rejection(entry_path, entry, errors, deadline)
                 if failure is not None:
                     skipped += 1
                     continue
@@ -192,11 +204,55 @@ class CleanerScanner:
         available = category.has_targets()
         return items, errors, skipped, truncated, available
 
+    def _run_finder(
+        self, category: CleanCategory, limits: Limits
+    ) -> tuple[list[CleanItem], list[str], int, bool, bool]:
+        items: list[CleanItem] = []
+        errors: list[str] = []
+        seen: set[str] = set()
+        skipped = 0
+        truncated = False
+        for root in category.roots:
+            verdict = self.policy.check_delete(root)
+            if not verdict.allowed or not root.is_dir():
+                _add_error(errors, f"{verdict.reason}: {root}")
+                continue
+            found: list[tuple[Path, Path | None]]
+            if category.finder == "large":
+                found = [
+                    (path, None)
+                    for path in find_large_files(
+                        root,
+                        limits,
+                        min_bytes=category.min_bytes,
+                        min_age_days=category.min_age_days,
+                    )
+                ]
+            elif category.finder == "duplicates":
+                found = list(find_duplicates(root, limits))
+            else:
+                found = [(path, None) for path in find_empty_dirs(root, limits)]
+            for path, keep in found:
+                if len(items) >= self.max_items_per_category:
+                    truncated = True
+                    _add_error(errors, f"truncated: {root}")
+                    break
+                if not self.policy.check_delete(path).allowed:
+                    skipped += 1
+                    continue
+                self._add_path(category, path, items, errors, seen, keep_path=keep)
+            if limits.expired:
+                _add_error(errors, f"timeout: {root}")
+                break
+        items.sort(key=lambda item: (-item.size_bytes, str(item.path).lower()))
+        return items, errors, skipped, truncated, bool(category.roots)
+
     def _entry_rejection(
         self,
         path: Path,
         entry: os.DirEntry[str],
         errors: list[str],
+        deadline: float,
     ) -> str | None:
         verdict = self.policy.check_delete(path)
         if not verdict.allowed:
@@ -207,7 +263,11 @@ class CleanerScanner:
         except OSError:
             return "stat_failed"
         if is_dir:
-            tree = self.policy.check_tree(path, max_entries=self.max_tree_entries)
+            tree = self.policy.check_tree(
+                path,
+                max_entries=self.max_tree_entries,
+                should_stop=lambda: time.monotonic() > deadline,
+            )
             if not tree.allowed:
                 if tree.truncated:
                     _add_error(errors, f"too_many_entries: {path}")
@@ -229,6 +289,8 @@ class CleanerScanner:
         items: list[CleanItem],
         errors: list[str],
         seen: set[str],
+        *,
+        keep_path: Path | None = None,
     ) -> None:
         key = os.path.normcase(str(path))
         if key in seen:
@@ -246,7 +308,7 @@ class CleanerScanner:
         except OSError as exc:
             _add_error(errors, f"{type(exc).__name__}: {path}")
             return
-        if file_count == 0 and size == 0:
+        if file_count == 0 and size == 0 and category.finder != "empty_dirs":
             return
         items.append(
             CleanItem.create(
@@ -256,6 +318,7 @@ class CleanerScanner:
                 file_count=file_count,
                 is_dir=is_dir,
                 modified_at=modified,
+                keep_path=keep_path,
             )
         )
 
@@ -310,6 +373,13 @@ def measure_tree(path: Path, *, max_entries: int = 200_000) -> tuple[int, int, f
         except OSError:
             continue
     return total, files, newest
+
+
+def _is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def _is_cancelled(cancel: threading.Event | None) -> bool:

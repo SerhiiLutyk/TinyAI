@@ -18,7 +18,7 @@ from tidyai.core import paths
 from tidyai.core.config import ConfigStore
 from tidyai.core.container import Services
 from tidyai.core.db import Database
-from tidyai.core.i18n import configure
+from tidyai.core.i18n import configure, tr
 from tidyai.core.logging import setup_logging
 from tidyai.ui.icons import app_icon, splash_pixmap
 from tidyai.ui.main_window import MainWindow
@@ -74,9 +74,7 @@ def install_crash_handler(log_directory: Path | None = None) -> None:
             QMessageBox.critical(
                 None,
                 "TidyAI",
-                "An unexpected error occurred.\n\n"
-                f"{exc_type.__name__}: {exc}\n\n"
-                f"Details were written to:\n{fault_path}",
+                f"{tr('common.error')}\n\n{exc_type.__name__}: {exc}\n\n{fault_path.parent}",
             )
 
     sys.excepthook = hook
@@ -118,7 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         QMessageBox.information(
             None,
             "TidyAI",
-            "TidyAI is already running. Look for it in the taskbar.",
+            tr("app.already_running"),
         )
         return 0
 

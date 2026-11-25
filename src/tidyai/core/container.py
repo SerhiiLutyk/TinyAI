@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
+
+from loguru import logger
 
 from tidyai.core.config import AppConfig, ConfigStore
 from tidyai.core.db import Database
@@ -17,6 +19,9 @@ from tidyai.core.events import EventBus
 
 if TYPE_CHECKING:
     from tidyai.ai.advisor import AiAdvisor
+    from tidyai.system.hardware import SystemInfoCollector
+    from tidyai.system.processes import ProcessInfo
+    from tidyai.system.startup import StartupEntry
 
 
 @dataclass
@@ -29,6 +34,8 @@ class Services:
     startup_loader: Callable[..., Any] | None = None
     cleaner: object | None = None
     advisor: object | None = None
+    optimizer: object | None = None
+    process_loader: Callable[..., Any] | None = None
 
     @property
     def config(self) -> AppConfig:
@@ -39,6 +46,48 @@ class Services:
 
     def save(self, config: AppConfig | None = None) -> None:
         self.store.save(config)
+
+    def get_advisor(self) -> AiAdvisor:
+        """The injected advisor (tests, demos) or one built from settings."""
+        if self.advisor is not None:
+            return cast("AiAdvisor", self.advisor)
+        return self.build_advisor()
+
+    def get_collector(self) -> SystemInfoCollector:
+        if self.collector is None:
+            from tidyai.system.hardware import SystemInfoCollector  # noqa: PLC0415
+
+            self.collector = SystemInfoCollector()
+        return cast("SystemInfoCollector", self.collector)
+
+    def startup_entries(self, **kwargs: Any) -> list[StartupEntry]:
+        loader = self.startup_loader
+        if loader is None:
+            from tidyai.system.startup import collect_startup_entries  # noqa: PLC0415
+
+            loader = collect_startup_entries
+        return cast("list[StartupEntry]", loader(**kwargs))
+
+    def top_processes(self, limit: int = 8) -> list[ProcessInfo]:
+        loader = self.process_loader
+        if loader is None:
+            from tidyai.system.processes import top_processes  # noqa: PLC0415
+
+            loader = top_processes
+        return cast("list[ProcessInfo]", loader(limit))
+
+    def capture_baseline(self) -> None:
+        """Record "before" metrics once, ahead of the first change.  Best effort."""
+        try:
+            if self.db.first_metrics("before") is not None:
+                return
+            from tidyai.reports.data import capture_metrics  # noqa: PLC0415
+
+            snapshot = self.get_collector().collect_static()
+            entries = self.startup_entries(include_tasks=False, check_exists=False)
+            self.db.add_metrics("before", capture_metrics(snapshot, entries))
+        except Exception:
+            logger.exception("Could not capture baseline metrics")
 
     def build_advisor(self) -> AiAdvisor:
         """Construct the AI advisor for the current configuration.

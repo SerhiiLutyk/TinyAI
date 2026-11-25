@@ -16,8 +16,9 @@ from pathlib import Path
 from loguru import logger
 from send2trash import send2trash
 
+from tidyai.cleaner.finders import file_digest
 from tidyai.cleaner.models import CleanItem, CleanReport, ScanResult
-from tidyai.cleaner.scanner import CleanerScanner
+from tidyai.cleaner.scanner import CleanerScanner, measure_tree
 from tidyai.core.db import Database
 from tidyai.core.events import CleanProgress, ScanProgress
 from tidyai.safety import RestorePointResult, create_restore_point
@@ -108,11 +109,15 @@ class CleanerService:
         permanent: bool = False,
         progress: CleanProgressCallback | None = None,
         cancel: threading.Event | None = None,
+        item_ids: Iterable[str] | None = None,
     ) -> CleanReport:
         if permanent and not self.allow_permanent:
             raise ValueError("permanent deletion is disabled by configuration")
         wanted = set(category_ids)
         items = list(scan.items_for(wanted))
+        if item_ids is not None:
+            chosen = set(item_ids)
+            items = [item for item in items if item.id in chosen]
         total = len(items)
         if not items:
             return CleanReport(dry_run=dry_run, freed_bytes=0, deleted=0, skipped=0)
@@ -199,6 +204,22 @@ class CleanerService:
             tree = self.scanner.policy.check_tree(item.path)
             if not tree.allowed:
                 return "tree_rejected"
+        return self._changed_since_scan(item)
+
+    @staticmethod
+    def _changed_since_scan(item: CleanItem) -> str | None:
+        """Finder suggestions are only valid while their premise still holds."""
+        if item.category_id == "empty_dirs" and measure_tree(item.path)[1]:
+            return "no_longer_empty"
+        if item.category_id == "large" and item.path.stat().st_size != item.size_bytes:
+            return "changed_since_scan"
+        if item.category_id == "duplicates":
+            keep = item.keep_path
+            if keep is None or not keep.is_file():
+                return "original_missing"
+            digest = file_digest(item.path)
+            if digest is None or digest != file_digest(keep):
+                return "no_longer_duplicate"
         return None
 
     def _delete(self, item: CleanItem, *, permanent: bool) -> None:

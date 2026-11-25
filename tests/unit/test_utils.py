@@ -7,8 +7,10 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 from tidyai.core import utils
+from tidyai.core.logging import reset_logging, setup_logging
 
 
 def test_format_bytes_scales_units() -> None:
@@ -109,3 +111,14 @@ def test_open_in_explorer_branches(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 
 def test_app_version_matches_package() -> None:
     assert utils.app_version() == utils.__version__
+
+
+def test_logging_works_without_a_console(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The windowed executable starts with ``sys.stderr`` set to ``None``."""
+    reset_logging()
+    monkeypatch.setattr(sys, "stderr", None)
+    try:
+        assert setup_logging(log_directory=tmp_path).parent == tmp_path
+    finally:
+        logger.remove()
+        reset_logging()

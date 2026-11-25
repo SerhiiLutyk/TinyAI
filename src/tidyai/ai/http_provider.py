@@ -283,7 +283,7 @@ def create_provider(
     if config.provider == "gemini":
         return GeminiProvider(
             model=config.model,
-            api_key=api_key,
+            api_key=api_key or "",
             base_url=base_url,
             timeout_s=config.timeout_s,
             temperature=config.temperature,
@@ -293,7 +293,7 @@ def create_provider(
     if config.provider == "anthropic":
         return AnthropicProvider(
             model=config.model,
-            api_key=api_key,
+            api_key=api_key or "",
             base_url=base_url,
             timeout_s=config.timeout_s,
             temperature=config.temperature,

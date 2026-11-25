@@ -29,6 +29,8 @@ class CleanItem:
     file_count: int
     is_dir: bool
     modified_at: float | None = None
+    # For duplicates: the identical file that stays on disk.
+    keep_path: Path | None = None
 
     @classmethod
     def create(
@@ -40,6 +42,7 @@ class CleanItem:
         file_count: int,
         is_dir: bool,
         modified_at: float | None = None,
+        keep_path: Path | None = None,
     ) -> CleanItem:
         return cls(
             id=make_item_id(category_id, path),
@@ -49,6 +52,7 @@ class CleanItem:
             file_count=max(0, int(file_count)),
             is_dir=is_dir,
             modified_at=modified_at,
+            keep_path=keep_path,
         )
 
     def as_scan_row(self, risk: str = "safe") -> dict[str, object]:

@@ -21,6 +21,7 @@ env/
 build/
 dist/
 *.spec.bak
+*.ico
 *.egg-info/
 *.egg
 

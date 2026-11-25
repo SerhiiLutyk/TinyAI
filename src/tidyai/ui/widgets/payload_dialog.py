@@ -15,7 +15,7 @@ from qfluentwidgets import BodyLabel, CaptionLabel, PrimaryPushButton, PushButto
 
 from tidyai.ai.prompt import Prompt
 from tidyai.core.i18n import tr
-from tidyai.ui.theme import SPACE_S, subtle_text
+from tidyai.ui.theme import SPACE_S, color, subtle_text
 
 
 def _pretty(text: str) -> str:
@@ -35,6 +35,12 @@ class PayloadPreviewDialog(QDialog):
         self.setWindowTitle(tr("ai.payload_title"))
         self.setMinimumSize(720, 560)
         self.prompt = prompt
+        self.setStyleSheet(
+            f"QDialog {{ background: {color('bg')}; }}"
+            f"QLabel {{ color: {color('text')}; }}"
+            f"QPlainTextEdit {{ background: {color('surface')}; color: {color('text')};"
+            f" border: 1px solid {color('border')}; border-radius: 10px; padding: 8px; }}"
+        )
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)

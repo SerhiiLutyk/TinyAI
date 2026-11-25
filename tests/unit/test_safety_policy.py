@@ -420,6 +420,9 @@ class _FakeEntry:
     def __init__(self, path: Path) -> None:
         self.path = str(path)
 
+    def stat(self, follow_symlinks: bool = True) -> os.stat_result:
+        raise OSError("entry vanished")
+
     def is_dir(self, follow_symlinks: bool = True) -> bool:
         raise OSError("entry vanished")
 
@@ -476,3 +479,36 @@ def test_policy_exposes_extra_protected(fake_system: FakeSystem) -> None:
     vault = fake_system.profile / "Vault"
     policy = SafetyPolicy(system=fake_system.paths, extra_protected=[vault])
     assert policy.denylist.hard_reason(vault / "x") == str(RejectReason.PROTECTED_USER_FOLDER)
+
+
+def test_check_tree_stops_when_asked(policy: SafetyPolicy, fake_system: FakeSystem) -> None:
+    folder = fake_system.temp / "many"
+    folder.mkdir()
+    for index in range(3):
+        (folder / f"{index}.tmp").write_bytes(b"x")
+    verdict = policy.check_tree(folder, should_stop=lambda: True)
+    assert verdict.truncated
+    assert not verdict.allowed
+
+
+def test_check_tree_denies_protected_children(
+    policy: SafetyPolicy, fake_system: FakeSystem
+) -> None:
+    folder = fake_system.temp / "project"
+    (folder / "nested" / ".git").mkdir(parents=True)
+    (folder / "nested" / "wallet.dat").write_bytes(b"x")
+    verdict = policy.check_tree(folder)
+    assert not verdict.allowed
+    reasons = {reason for _path, reason in verdict.rejected}
+    assert {"vcs_metadata", "credentials"} <= reasons
+
+
+def test_resolved_roots_follow_root_changes(policy: SafetyPolicy, fake_system: FakeSystem) -> None:
+    extra = fake_system.windows / "Temp"
+    extra.mkdir()
+    target = extra / "a.tmp"
+    assert not policy.check_delete(target).allowed
+    policy.add_root(extra)
+    assert policy.check_delete(target).allowed
+    policy.remove_root(extra)
+    assert not policy.check_delete(target).allowed

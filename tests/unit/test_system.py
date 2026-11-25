@@ -188,13 +188,13 @@ def test_startup_helpers() -> None:
 
 
 POWERCFG_ACTIVE = """
-Power Scheme GUID: 381b4222-f646-4c94-8f1b-2f1b8e1f5b6e  (Balanced) *
+Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced) *
 """
 
 POWERCFG_LIST = """
 Existing Power Schemes (* Active)
 -----------------------------------
-Power Scheme GUID: 381b4222-f646-4c94-8f1b-2f1b8e1f5b6e  (Balanced) *
+Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced) *
 Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
 Power Scheme GUID: a1841308-3541-4fab-bc81-f71556f20b4a  (Power saver)
 """
@@ -269,3 +269,13 @@ def test_set_active_plan_handles_runner_failure() -> None:
     ok, message = set_active_plan(KNOWN_PLANS["balanced"], runner)  # type: ignore[arg-type]
     assert ok is False
     assert "started" in message
+
+
+def test_localised_powercfg_output_is_parsed() -> None:
+    output = (
+        "GUID схемы питания: 381b4222-f694-41f0-9685-ff5bb260df2e  (Сбалансированная) *\n"
+        "GUID схемы питания: a1841308-3541-4fab-bc81-f71556f20b4a  (Экономия энергии)"
+    )
+    plans = parse_plan_list(output)
+    assert [plan.key for plan in plans] == ["balanced", "power_saver"]
+    assert plans[0].is_active

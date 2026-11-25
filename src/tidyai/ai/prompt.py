@@ -23,7 +23,7 @@ _WHITESPACE = re.compile(r"\s+")
 # Keep ordinary name and question punctuation; everything else (control
 # characters, exotic symbols) is replaced with a space before the text leaves
 # the machine.  The result is embedded as a JSON string, so quotes are safe.
-_SAFE_LABEL = re.compile(r"[^\w .()\[\]{}\-?!,;:'\"%<>]+", re.UNICODE)
+_SAFE_LABEL = re.compile(r"[^\w .()\[\]{}\-?!,;:'\"%<>—–«»’]+", re.UNICODE)
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 

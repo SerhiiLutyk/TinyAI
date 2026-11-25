@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -87,6 +87,13 @@ CREATE TABLE IF NOT EXISTS ai_requests (
     latency_ms INTEGER NOT NULL DEFAULT 0,
     ok INTEGER NOT NULL DEFAULT 0,
     error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS metrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    label TEXT NOT NULL,
+    data_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS reports (
@@ -270,6 +277,42 @@ class Database:
             freed_bytes=int(row["freed_bytes"]),
             summary=json.loads(row["summary_json"] or "{}"),
         )
+
+    def update_item_verdicts(
+        self, scan_id: int, verdicts: Mapping[str, tuple[str | None, str, str]]
+    ) -> None:
+        """Store ``candidate_id -> (ai_verdict, final_risk, reason)``."""
+        with self.connect() as connection:
+            connection.executemany(
+                "UPDATE scan_items SET ai_verdict = ?, risk = ?, reason = ? "
+                "WHERE scan_id = ? AND candidate_id = ?",
+                [
+                    (ai, final, reason, scan_id, candidate)
+                    for candidate, (ai, final, reason) in verdicts.items()
+                ],
+            )
+
+    def list_scan_items(self, scan_id: int, limit: int = 500) -> list[dict[str, Any]]:
+        rows = self.query(
+            "SELECT * FROM scan_items WHERE scan_id = ? ORDER BY size_bytes DESC LIMIT ?",
+            (scan_id, limit),
+        )
+        return [dict(row) for row in rows]
+
+    # -- metrics --------------------------------------------------------
+    def add_metrics(self, label: str, data: Mapping[str, Any]) -> int:
+        return self.execute(
+            "INSERT INTO metrics (ts, label, data_json) VALUES (?, ?, ?)",
+            (utc_now(), label, json.dumps(dict(data))),
+        )
+
+    def first_metrics(self, label: str) -> dict[str, Any] | None:
+        rows = self.query(
+            "SELECT ts, data_json FROM metrics WHERE label = ? ORDER BY id LIMIT 1", (label,)
+        )
+        if not rows:
+            return None
+        return {"ts": rows[0]["ts"], **json.loads(rows[0]["data_json"])}
 
     # -- audit ----------------------------------------------------------
     def add_audit(

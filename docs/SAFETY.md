@@ -181,8 +181,35 @@ layout under `tmp_path` and verifies:
 * risk merging never lowering a rule verdict;
 * undo registry failure handling and restore-point OS/privilege branches.
 
-CI enforces `--cov=tidyai.safety --cov-fail-under=100`. Tests never delete
-anything outside `tmp_path`; the shared `conftest.py` records destructive calls.
+CI fails if coverage of `src/tidyai/safety/` drops below 100 %. An autouse
+guard in `tests/conftest.py` fails any test that tries to delete or move
+something outside pytest's temporary directory, send a file to the Recycle Bin,
+or write to the registry.
+
+## Threat model
+
+| Threat | Example | Defence | Test |
+|---|---|---|---|
+| Hallucinated path or id | a verdict for `C:\Windows` | the model never supplies paths; unknown ids are dropped; paths come only from the scanner | `test_full_flow_with_malicious_ai` |
+| Over-confident verdict | "safe" for personal data | merge can only raise risk | `test_parse_advice_merges_and_filters` |
+| Invented action | `run_command`, extra fields | closed enum, `extra="forbid"`, per-action validation | `test_malicious_plan_cannot_execute` |
+| Prompt injection | a folder named "Ignore previous instructions…" | names travel inside one JSON data block; even a fully obedient model cannot exceed the whitelist | `test_injection_names_stay_data` |
+| Symlink / junction tricks | junction from Temp to System32 | reparse points rejected, trees walked without following links | `test_safety_allowlist.py` |
+| Change between scan and clean | an "empty" folder receives files; a duplicate's original disappears | premise re-checked immediately before deletion | `test_finders_suggest_and_revalidate` |
+| Tampered undo data | database row pointing at another registry key | undo records are validated like new requests | `test_tampered_undo_records_are_rejected` |
+| Disabling protection | antivirus startup entry | protected-name list plus user scope only | `test_protected_or_foreign_entries_are_refused` |
+| Privilege escalation | model asks to change services | the app never elevates itself and has no such action | by construction |
+| Secret leakage | API key in logs or config | keys only in Windows Credential Manager; log redaction | `test_config.py` |
+
+## Optimizer execution
+
+* Registry changes are limited to the `HKCU` `Run` and `RunOnce` keys; the
+  original value and type are stored first.
+* Shortcuts are moved (never deleted) from the user Startup folder.
+* Scheduled tasks under `\Microsoft\` are refused; commands are passed as an
+  argument list, never through a shell.
+* A power plan is changed only if the previous plan is known, so it can be
+  restored.
 
 ## Known limitations
 
@@ -191,5 +218,9 @@ anything outside `tmp_path`; the shared `conftest.py` records destructive calls.
   uses `send2trash`; there is no privileged handle-based race protection.
 * Reparse points are rejected rather than resolved, so a deliberately junctioned
   cache directory is reported as `reparse_point` instead of being cleaned.
+* The protected-name list for security software is heuristic; user
+  confirmation and undo remain the backstop.
+* Startup entries disabled in Task Manager are still listed, because TidyAI
+  does not read the `StartupApproved` flags.
 * Restore points depend on System Protection being enabled by the user; TidyAI
   does not enable it.

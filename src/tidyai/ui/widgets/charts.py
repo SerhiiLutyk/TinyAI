@@ -13,13 +13,13 @@ from PySide6.QtCore import Property, QEasingCurve, QPointF, QPropertyAnimation, 
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
-from tidyai.ui.theme import RISK_COLORS, accent_text, is_dark, subtle_text
+from tidyai.ui.theme import color, subtle_text
 
 BAND_COLORS: Final[dict[str, str]] = {
-    "excellent": "#2E9E5B",
-    "good": "#36A57A",
-    "fair": "#C98A1B",
-    "poor": "#C05252",
+    "excellent": "#22C55E",
+    "good": "#14B8A6",
+    "fair": "#F59E0B",
+    "poor": "#EF4444",
 }
 
 
@@ -62,19 +62,19 @@ class HealthRing(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(14, 14, self.width() - 28, self.height() - 28)
         pen_width = 12
-        track_color = QColor(255, 255, 255, 22) if is_dark() else QColor(0, 0, 0, 20)
+        track_color = QColor(color("track"))
         painter.setPen(QPen(track_color, pen_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawArc(rect, 0, 360 * 16)
 
-        color = QColor(BAND_COLORS.get(self._band, accent_text()))
+        band = QColor(BAND_COLORS.get(self._band, color("accent")))
         gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        gradient.setColorAt(0.0, color.lighter(125))
-        gradient.setColorAt(1.0, color)
+        gradient.setColorAt(0.0, band.lighter(135))
+        gradient.setColorAt(1.0, band)
         painter.setPen(QPen(gradient, pen_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         span = int(-360 * 16 * (self._value / 100.0))
         painter.drawArc(rect, 90 * 16, span)
 
-        painter.setPen(QColor("#FFFFFF") if is_dark() else QColor("#101820"))
+        painter.setPen(QColor(color("text")))
         font = QFont(self.font())
         font.setPointSize(30)
         font.setBold(True)
@@ -99,27 +99,25 @@ class MiniBar(QWidget):
     def __init__(self, *, height: int = 6, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._fraction = 0.0
-        self._color = accent_text()
+        self._color = ""
         self.setFixedHeight(height)
         self.setSizePolicy(self.sizePolicy().horizontalPolicy(), self.sizePolicy().verticalPolicy())
 
-    def set_fraction(self, fraction: float, color: str | None = None) -> None:
+    def set_fraction(self, fraction: float, fill: str | None = None) -> None:
         self._fraction = max(0.0, min(1.0, fraction))
-        if color:
-            self._color = color
+        self._color = fill or ""
         self.update()
 
     def paintEvent(self, event: object) -> None:  # noqa: ARG002
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         radius = self.height() / 2
-        track = QColor(255, 255, 255, 24) if is_dark() else QColor(0, 0, 0, 18)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(track)
+        painter.setBrush(QColor(color("track")))
         painter.drawRoundedRect(QRectF(0, 0, self.width(), self.height()), radius, radius)
         width = self.width() * self._fraction
         if width > 0:
-            painter.setBrush(QColor(self._color))
+            painter.setBrush(QColor(self._color or color("accent")))
             bar_rect = QRectF(0, 0, max(width, radius * 2), self.height())
             painter.drawRoundedRect(bar_rect, radius, radius)
         painter.end()
@@ -169,7 +167,7 @@ class SparklineChart(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         width = self.width()
         height = self.height()
-        grid_color = QColor(255, 255, 255, 16) if is_dark() else QColor(0, 0, 0, 12)
+        grid_color = QColor(color("track"))
         pen = QPen(grid_color, 1)
         painter.setPen(pen)
         for index in range(1, 4):
@@ -179,7 +177,7 @@ class SparklineChart(QWidget):
             x = width * index / 6
             painter.drawLine(QPointF(x, 0), QPointF(x, height))
 
-        def draw_series(values: list[float], color: str, *, fill: bool) -> None:
+        def draw_series(values: list[float], stroke: str, *, fill: bool) -> None:
             if not values:
                 return
             path = QPainterPath()
@@ -201,7 +199,7 @@ class SparklineChart(QWidget):
                 area.lineTo(points[0].x(), height)
                 area.closeSubpath()
                 gradient = QLinearGradient(0, 0, 0, height)
-                base = QColor(color)
+                base = QColor(stroke)
                 base.setAlpha(70)
                 gradient.setColorAt(0.0, base)
                 base.setAlpha(0)
@@ -209,54 +207,13 @@ class SparklineChart(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(gradient)
                 painter.drawPath(area)
-            painter.setPen(QPen(QColor(color), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.setPen(
+                QPen(QColor(stroke), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+            )
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(path)
 
         draw_series(list(self._disk), self.COLORS["disk"], fill=False)
         draw_series(list(self._ram), self.COLORS["ram"], fill=False)
         draw_series(list(self._cpu), self.COLORS["cpu"], fill=True)
-        painter.end()
-
-
-class Donut(QWidget):
-    """Small disk-usage donut used in the dashboard storage card."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._fraction = 0.0
-        self._label = ""
-        self.setFixedSize(82, 82)
-
-    def set_usage(self, used_fraction: float, label: str) -> None:
-        self._fraction = max(0.0, min(1.0, used_fraction))
-        self._label = label
-        self.update()
-
-    def paintEvent(self, event: object) -> None:  # noqa: ARG002
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(7, 7, self.width() - 14, self.height() - 14)
-        painter.setPen(
-            QPen(
-                QColor(255, 255, 255, 26) if is_dark() else QColor(0, 0, 0, 20),
-                8,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-            )
-        )
-        painter.drawArc(rect, 0, 360 * 16)
-        color = QColor(RISK_COLORS["safe"])
-        if self._fraction > 0.9:
-            color = QColor(RISK_COLORS["keep"])
-        elif self._fraction > 0.75:
-            color = QColor(RISK_COLORS["review"])
-        painter.setPen(QPen(color, 8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        painter.drawArc(rect, 90 * 16, int(-360 * 16 * self._fraction))
-        painter.setPen(QColor("#FFFFFF") if is_dark() else QColor("#101820"))
-        font = QFont(self.font())
-        font.setPointSize(11)
-        font.setBold(True)
-        painter.setFont(font)
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._label)
         painter.end()

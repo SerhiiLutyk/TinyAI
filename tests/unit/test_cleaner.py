@@ -307,7 +307,7 @@ def test_cleaner_page_scans_and_selects(
 
     qtbot.waitUntil(lambda: page._result is not None, timeout=5000)
     assert page._selection == {"temp"}
-    assert page.tile_junk.value_label.text() != "—"
+    assert page.selected_size.target > 0
     assert page.preview.topLevelItemCount() == 2
     assert page.clean_button.isEnabled()
 
@@ -644,3 +644,22 @@ def test_service_reports_progress(
     )
     assert report.deleted == 2
     assert len(events) >= 3
+
+
+def test_scan_survives_access_denied_root(
+    environment: CleanEnvironment, category: CleanCategory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locked = category.roots[0]
+    real_exists = Path.exists
+
+    def exists(self: Path, **kwargs: bool) -> bool:
+        if self == locked:
+            raise PermissionError("denied")
+        return real_exists(self, **kwargs)
+
+    scanner = CleanerScanner(environment, categories=[category])
+    monkeypatch.setattr(Path, "exists", exists)
+    group = scanner.scan().group("temp")
+    assert group is not None
+    assert group.available
+    assert group.item_count
