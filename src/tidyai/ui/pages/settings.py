@@ -1,14 +1,671 @@
-"""Settings page — providers, privacy, safety and appearance."""
+"""Settings page — providers, privacy, safety and appearance.
+
+Every change is applied immediately and persisted through :class:`ConfigStore`.
+API keys never reach the JSON file: the password field talks to the secret
+store (Windows Credential Manager in production, an in-memory fake in tests).
+"""
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QWidget
+from typing import cast
 
+from PySide6.QtCore import Qt, QThreadPool
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QListWidget,
+    QListWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+from qfluentwidgets import (
+    BodyLabel,
+    CaptionLabel,
+    ColorPickerButton,
+    ComboBox,
+    DoubleSpinBox,
+    InfoBar,
+    InfoBarPosition,
+    LineEdit,
+    MessageBox,
+    PasswordLineEdit,
+    PushButton,
+    SpinBox,
+    SwitchButton,
+)
+
+from tidyai.ai import (
+    AiAdvisor,
+    Candidate,
+    ProviderError,
+    build_prompt,
+    create_provider,
+    sanitise_candidates,
+)
+from tidyai.core.config import (
+    DEFAULT_BASE_URLS,
+    DEFAULT_MODELS,
+    PROVIDER_LABELS,
+    AppConfig,
+    default_config,
+)
 from tidyai.core.container import Services
-from tidyai.ui.widgets.page import Page
+from tidyai.core.i18n import configure, tr
+from tidyai.safety import RiskLevel, SafetyPolicy
+from tidyai.ui.theme import SPACE_M, SPACE_S, accent_text, apply_theme, subtle_text
+from tidyai.ui.widgets.cards import GlassCard
+from tidyai.ui.widgets.page import Page, SectionTitle
+from tidyai.ui.widgets.payload_dialog import PayloadPreviewDialog
+from tidyai.ui.widgets.workers import Worker
+
+PROVIDER_ORDER = ("mock", "gemini", "openai", "anthropic")
+THEME_ORDER = ("dark", "light", "system")
+LANGUAGE_ORDER = ("uk", "en")
+
+SAMPLE_CANDIDATES: tuple[Candidate, ...] = (
+    Candidate(
+        id="c_001",
+        label="thumbcache_96.db",
+        folder=r"C:\Users\<USER>\AppData\Local\Microsoft\Windows\Explorer",
+        size_bytes=48 * 1024 * 1024,
+        file_count=1,
+        rule_risk=RiskLevel.SAFE,
+        kind="junk",
+    ),
+    Candidate(
+        id="c_002",
+        label="wallet.dat",
+        folder=r"C:\Users\<USER>\AppData\Roaming\Wallets",
+        size_bytes=2 * 1024 * 1024,
+        file_count=1,
+        rule_risk=RiskLevel.REVIEW,
+        kind="junk",
+    ),
+)
+
+
+class SettingRow(QWidget):
+    """Caption + description on the left, a Fluent control on the right."""
+
+    def __init__(
+        self,
+        title_key: str,
+        control: QWidget,
+        *,
+        description_key: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._title_key = title_key
+        self._description_key = description_key
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACE_M)
+        texts = QVBoxLayout()
+        texts.setSpacing(2)
+        self.title_label = BodyLabel(tr(title_key))
+        self.title_label.setStyleSheet("font-size: 14px;")
+        texts.addWidget(self.title_label)
+        self.description_label: CaptionLabel | None = None
+        if description_key:
+            self.description_label = CaptionLabel(tr(description_key))
+            self.description_label.setWordWrap(True)
+            self.description_label.setStyleSheet(f"color: {subtle_text()};")
+            texts.addWidget(self.description_label)
+        layout.addLayout(texts, 1)
+        control.setMinimumWidth(control.minimumSizeHint().width())
+        layout.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.control = control
+
+    def retranslate(self) -> None:
+        self.title_label.setText(tr(self._title_key))
+        if self.description_label is not None:
+            self.description_label.setText(tr(self._description_key))
 
 
 class SettingsPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
         super().__init__("settings.title", "settings.subtitle", parent=parent)
         self.services = services
+        self._rows: list[SettingRow] = []
+        self._loading = False
+        self._testing = False
+
+        self._build_llm_section()
+        self._build_privacy_section()
+        self._build_safety_section()
+        self._build_appearance_section()
+        self._build_footer()
+        self._load_values()
+
+    # -- construction ---------------------------------------------------
+    def _card(self, title_key: str) -> tuple[GlassCard, QVBoxLayout]:
+        card = GlassCard(padding=20)
+        card.content.addWidget(SectionTitle(title_key))
+        column = QVBoxLayout()
+        column.setSpacing(SPACE_M)
+        card.content.addLayout(column)
+        self.body.addWidget(card)
+        return card, column
+
+    def _row(
+        self,
+        column: QVBoxLayout,
+        title_key: str,
+        control: QWidget,
+        description_key: str = "",
+    ) -> SettingRow:
+        row = SettingRow(title_key, control, description_key=description_key)
+        column.addWidget(row)
+        self._rows.append(row)
+        return row
+
+    def _build_llm_section(self) -> None:
+        _card, column = self._card("settings.llm")
+
+        self.provider_combo = ComboBox()
+        for name in PROVIDER_ORDER:
+            self.provider_combo.addItem(PROVIDER_LABELS[name], userData=name)
+        self.provider_combo.setMinimumWidth(300)
+        self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+        self._row(column, "settings.provider", self.provider_combo, "settings.provider_mock_hint")
+
+        self.model_edit = LineEdit()
+        self.model_edit.setMinimumWidth(300)
+        self.model_edit.editingFinished.connect(self._persist)
+        self._row(column, "settings.model", self.model_edit)
+
+        self.base_url_edit = LineEdit()
+        self.base_url_edit.setMinimumWidth(300)
+        self.base_url_edit.setPlaceholderText("https://...")
+        self.base_url_edit.editingFinished.connect(self._persist)
+        self._row(column, "settings.base_url", self.base_url_edit)
+
+        key_row = QWidget()
+        key_layout = QHBoxLayout(key_row)
+        key_layout.setContentsMargins(0, 0, 0, 0)
+        key_layout.setSpacing(SPACE_S)
+        self.key_edit = PasswordLineEdit()
+        self.key_edit.setPlaceholderText(tr("settings.key_placeholder"))
+        self.key_edit.setMinimumWidth(240)
+        self.key_edit.returnPressed.connect(self.save_key)
+        self.save_key_button = PushButton(tr("settings.save_key"))
+        self.save_key_button.clicked.connect(self.save_key)
+        key_layout.addWidget(self.key_edit, 1)
+        key_layout.addWidget(self.save_key_button, 0)
+        self._row(column, "settings.api_key", key_row, "settings.api_key_hint")
+
+        self.key_status = CaptionLabel("")
+        self.key_status.setStyleSheet(f"color: {subtle_text()};")
+        column.addWidget(self.key_status)
+
+        self.timeout_spin = DoubleSpinBox()
+        self.timeout_spin.setRange(5.0, 300.0)
+        self.timeout_spin.setSingleStep(5.0)
+        self.timeout_spin.setSuffix(" s")
+        self.timeout_spin.setMinimumWidth(130)
+        self.timeout_spin.valueChanged.connect(self._persist)
+        self._row(column, "settings.timeout", self.timeout_spin)
+
+        self.offline_switch = SwitchButton()
+        self.offline_switch.setOnText(tr("common.enabled"))
+        self.offline_switch.setOffText(tr("common.disabled"))
+        self.offline_switch.checkedChanged.connect(self._on_offline_changed)
+        self._row(column, "settings.offline_mode", self.offline_switch, "settings.offline_hint")
+
+        self.preview_switch = SwitchButton()
+        self.preview_switch.setOnText(tr("common.enabled"))
+        self.preview_switch.setOffText(tr("common.disabled"))
+        self.preview_switch.checkedChanged.connect(self._persist)
+        self._row(column, "settings.always_preview", self.preview_switch)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(SPACE_S)
+        self.test_button = PushButton(tr("settings.test_connection"))
+        self.test_button.clicked.connect(self.test_connection)
+        self.preview_button = PushButton(tr("settings.preview_payload"))
+        self.preview_button.clicked.connect(self.show_payload)
+        actions.addWidget(self.test_button)
+        actions.addWidget(self.preview_button)
+        actions.addStretch(1)
+        column.addLayout(actions)
+
+        self.llm_status = CaptionLabel("")
+        self.llm_status.setWordWrap(True)
+        self.llm_status.setStyleSheet(f"color: {subtle_text()};")
+        column.addWidget(self.llm_status)
+
+    def _build_privacy_section(self) -> None:
+        _card, column = self._card("settings.privacy")
+
+        self.anonymize_switch = SwitchButton()
+        self.anonymize_switch.checkedChanged.connect(self._persist)
+        self._row(column, "settings.anonymize", self.anonymize_switch, "settings.anonymize_hint")
+
+        self.folder_level_switch = SwitchButton()
+        self.folder_level_switch.checkedChanged.connect(self._persist)
+        self._row(
+            column,
+            "settings.folder_level",
+            self.folder_level_switch,
+            "settings.folder_level_hint",
+        )
+
+        self.startup_switch = SwitchButton()
+        self.startup_switch.checkedChanged.connect(self._persist)
+        self._row(column, "settings.send_startup", self.startup_switch)
+
+        self.process_switch = SwitchButton()
+        self.process_switch.checkedChanged.connect(self._persist)
+        self._row(column, "settings.send_processes", self.process_switch)
+
+        self.max_candidates_spin = SpinBox()
+        self.max_candidates_spin.setRange(1, 500)
+        self.max_candidates_spin.setMinimumWidth(130)
+        self.max_candidates_spin.valueChanged.connect(self._persist)
+        self._row(column, "settings.max_candidates", self.max_candidates_spin)
+
+    def _build_safety_section(self) -> None:
+        _card, column = self._card("settings.safety")
+
+        self.permanent_switch = SwitchButton()
+        self.permanent_switch.checkedChanged.connect(self._persist)
+        self._row(
+            column,
+            "settings.permanent_delete",
+            self.permanent_switch,
+            "settings.permanent_warning",
+        )
+
+        self.restore_switch = SwitchButton()
+        self.restore_switch.checkedChanged.connect(self._persist)
+        self._row(column, "settings.restore_point", self.restore_switch)
+
+        self.age_spin = SpinBox()
+        self.age_spin.setRange(0, 3650)
+        self.age_spin.setSuffix(" d")
+        self.age_spin.setMinimumWidth(130)
+        self.age_spin.valueChanged.connect(self._persist)
+        self._row(column, "settings.min_age", self.age_spin)
+
+        self.large_size_spin = SpinBox()
+        self.large_size_spin.setRange(10, 100_000)
+        self.large_size_spin.setSuffix(" MB")
+        self.large_size_spin.setMinimumWidth(130)
+        self.large_size_spin.valueChanged.connect(self._persist)
+        self._row(column, "settings.large_file_size", self.large_size_spin)
+
+        roots_header = BodyLabel(tr("settings.extra_roots"))
+        roots_header.setStyleSheet("font-size: 14px;")
+        column.addWidget(roots_header)
+        hint = CaptionLabel(tr("settings.extra_roots_hint"))
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"color: {subtle_text()};")
+        column.addWidget(hint)
+        self.roots_list = QListWidget()
+        self.roots_list.setMinimumHeight(96)
+        column.addWidget(self.roots_list)
+        roots_actions = QHBoxLayout()
+        roots_actions.setSpacing(SPACE_S)
+        self.add_root_button = PushButton(tr("settings.add_folder"))
+        self.add_root_button.clicked.connect(self.add_root)
+        self.remove_root_button = PushButton(tr("settings.remove_folder"))
+        self.remove_root_button.clicked.connect(self.remove_root)
+        roots_actions.addWidget(self.add_root_button)
+        roots_actions.addWidget(self.remove_root_button)
+        roots_actions.addStretch(1)
+        column.addLayout(roots_actions)
+
+    def _build_appearance_section(self) -> None:
+        _card, column = self._card("settings.appearance")
+
+        self.theme_combo = ComboBox()
+        for name in THEME_ORDER:
+            self.theme_combo.addItem(tr(f"settings.theme_{name}"), userData=name)
+        self.theme_combo.setMinimumWidth(180)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+        self._row(column, "settings.theme", self.theme_combo)
+
+        self.language_combo = ComboBox()
+        for code in LANGUAGE_ORDER:
+            self.language_combo.addItem("Українська" if code == "uk" else "English", userData=code)
+        self.language_combo.setMinimumWidth(180)
+        self.language_combo.currentIndexChanged.connect(self._on_language_changed)
+        self._row(column, "settings.language", self.language_combo)
+
+        self.accent_button = ColorPickerButton(
+            QColor(self.services.config.ui.accent_color),
+            tr("settings.accent"),
+            enableAlpha=False,
+        )
+        self.accent_button.colorChanged.connect(self._on_accent_changed)
+        self._row(column, "settings.accent", self.accent_button)
+
+        self.animations_switch = SwitchButton()
+        self.animations_switch.checkedChanged.connect(self._persist)
+        self._row(column, "settings.animations", self.animations_switch)
+
+    def _build_footer(self) -> None:
+        footer = QHBoxLayout()
+        footer.setSpacing(SPACE_S)
+        self.saved_label = CaptionLabel("")
+        self.saved_label.setStyleSheet(f"color: {accent_text()};")
+        self.reset_button = PushButton(tr("settings.reset_defaults"))
+        self.reset_button.clicked.connect(self.reset_defaults)
+        footer.addWidget(self.saved_label, 1)
+        footer.addWidget(self.reset_button, 0)
+        self.body.addLayout(footer)
+        self.body.addStretch(1)
+
+    # -- state ----------------------------------------------------------
+    @property
+    def config(self) -> AppConfig:
+        return self.services.config
+
+    def _load_values(self) -> None:
+        self._loading = True
+        try:
+            llm = self.config.llm
+            privacy = self.config.privacy
+            safety = self.config.safety
+            ui = self.config.ui
+            self.provider_combo.setCurrentIndex(self._index_of(PROVIDER_ORDER, llm.provider))
+            self.model_edit.setText(llm.model)
+            self.base_url_edit.setText(llm.base_url)
+            self.timeout_spin.setValue(llm.timeout_s)
+            self.offline_switch.setChecked(llm.offline_mode)
+            self.preview_switch.setChecked(llm.always_preview)
+            self.anonymize_switch.setChecked(privacy.anonymize_user)
+            self.folder_level_switch.setChecked(privacy.folder_level_only)
+            self.startup_switch.setChecked(privacy.send_startup_entries)
+            self.process_switch.setChecked(privacy.send_processes)
+            self.max_candidates_spin.setValue(privacy.max_candidates)
+            self.permanent_switch.setChecked(safety.permanent_delete)
+            self.restore_switch.setChecked(safety.require_restore_point)
+            self.age_spin.setValue(safety.large_file_min_age_days)
+            self.large_size_spin.setValue(safety.large_file_min_mb)
+            self.roots_list.clear()
+            for root in safety.extra_allowlist_roots:
+                self.roots_list.addItem(QListWidgetItem(root))
+            self.theme_combo.setCurrentIndex(self._index_of(THEME_ORDER, ui.theme))
+            self.language_combo.setCurrentIndex(self._index_of(LANGUAGE_ORDER, ui.language))
+            self.animations_switch.setChecked(ui.animations)
+            self._refresh_key_status()
+            self._update_provider_enabled()
+        finally:
+            self._loading = False
+
+    @staticmethod
+    def _index_of(order: tuple[str, ...], value: str) -> int:
+        return order.index(value) if value in order else 0
+
+    @staticmethod
+    def _combo_value(combo: ComboBox, fallback: str) -> str:
+        data = combo.currentData()
+        return str(data) if data else fallback
+
+    def _refresh_key_status(self) -> None:
+        provider = self.config.llm.provider
+        if provider == "mock":
+            self.key_status.setText(tr("settings.provider_mock_hint"))
+        elif self.services.store.has_api_key(provider):
+            self.key_status.setText(tr("settings.saved_key_hint", provider=provider))
+        else:
+            self.key_status.setText(tr("settings.no_key_hint", provider=provider))
+
+    def _update_provider_enabled(self) -> None:
+        mock = self.config.llm.provider == "mock"
+        for widget in (self.model_edit, self.base_url_edit, self.key_edit, self.save_key_button):
+            widget.setEnabled(not mock)
+
+    # -- persistence ----------------------------------------------------
+    def _persist(self) -> None:
+        if self._loading:
+            return
+        llm = self.config.llm
+        privacy = self.config.privacy
+        safety = self.config.safety
+        ui = self.config.ui
+
+        llm.provider = self._combo_value(self.provider_combo, llm.provider)  # type: ignore[assignment]
+        llm.model = self.model_edit.text().strip() or DEFAULT_MODELS[llm.provider]
+        llm.base_url = self.base_url_edit.text().strip()
+        llm.timeout_s = float(self.timeout_spin.value())
+        llm.offline_mode = self.offline_switch.isChecked()
+        llm.always_preview = self.preview_switch.isChecked()
+
+        privacy.anonymize_user = self.anonymize_switch.isChecked()
+        privacy.folder_level_only = self.folder_level_switch.isChecked()
+        privacy.send_startup_entries = self.startup_switch.isChecked()
+        privacy.send_processes = self.process_switch.isChecked()
+        privacy.max_candidates = int(self.max_candidates_spin.value())
+
+        safety.permanent_delete = self.permanent_switch.isChecked()
+        safety.require_restore_point = self.restore_switch.isChecked()
+        safety.large_file_min_age_days = int(self.age_spin.value())
+        safety.large_file_min_mb = int(self.large_size_spin.value())
+
+        ui.theme = self._combo_value(self.theme_combo, ui.theme)  # type: ignore[assignment]
+        ui.language = self._combo_value(self.language_combo, ui.language)  # type: ignore[assignment]
+        ui.animations = self.animations_switch.isChecked()
+
+        self.services.save()
+        self._flash_saved()
+
+    def _flash_saved(self) -> None:
+        self.saved_label.setText(tr("settings.saved"))
+
+    # -- actions --------------------------------------------------------
+    def _on_provider_changed(self) -> None:
+        if self._loading:
+            return
+        provider = self._combo_value(self.provider_combo, "mock")
+        llm = self.config.llm
+        llm.provider = provider  # type: ignore[assignment]
+        llm.model = DEFAULT_MODELS.get(provider, llm.model)
+        llm.base_url = DEFAULT_BASE_URLS.get(provider, "")
+        llm.offline_mode = provider == "mock"
+        self.model_edit.setText(llm.model)
+        self.base_url_edit.setText(llm.base_url)
+        self._loading = True
+        try:
+            self.offline_switch.setChecked(llm.offline_mode)
+        finally:
+            self._loading = False
+        self._update_provider_enabled()
+        self._refresh_key_status()
+        self.services.save()
+        self._flash_saved()
+
+    def _on_offline_changed(self) -> None:
+        if self._loading:
+            return
+        self.config.llm.offline_mode = self.offline_switch.isChecked()
+        self.services.save()
+        self._flash_saved()
+
+    def _on_theme_changed(self) -> None:
+        if self._loading:
+            return
+        self.config.ui.theme = self._combo_value(self.theme_combo, "dark")  # type: ignore[assignment]
+        apply_theme(self.config)
+        self.services.save()
+        self._flash_saved()
+
+    def _on_language_changed(self) -> None:
+        if self._loading:
+            return
+        language = self._combo_value(self.language_combo, "uk")
+        self.config.ui.language = language  # type: ignore[assignment]
+        configure(language)  # type: ignore[arg-type]
+        self.services.save()
+        window = self.window()
+        if hasattr(window, "retranslate"):
+            window.retranslate()  # type: ignore[operator]
+        self._flash_saved()
+
+    def _on_accent_changed(self, color: QColor) -> None:
+        self.config.ui.accent_color = color.name().upper()
+        apply_theme(self.config)
+        self.services.save()
+        self._flash_saved()
+
+    def save_key(self) -> None:
+        provider = self.config.llm.provider
+        if provider == "mock":
+            return
+        key = self.key_edit.text().strip()
+        if not key:
+            self.info("warning", tr("settings.key_missing"))
+            return
+        self.services.store.set_api_key(provider, key)
+        self.key_edit.clear()
+        self._refresh_key_status()
+        self.info("success", tr("settings.key_saved"))
+
+    def test_connection(self) -> None:
+        if self._testing:
+            return
+        llm = self.config.llm
+        key = self.services.store.get_api_key(llm.provider)
+        try:
+            provider = create_provider(llm, key)
+        except Exception as exc:
+            self.llm_status.setText(tr("settings.connection_fail", error=str(exc)))
+            return
+        self._testing = True
+        self.test_button.setEnabled(False)
+        self.test_button.setText(tr("settings.testing"))
+        self.llm_status.setText(tr("settings.testing"))
+        prompt = build_prompt(SAMPLE_CANDIDATES, language=self.config.ui.language)
+
+        def probe() -> object:
+            try:
+                completion = provider.complete(prompt)
+            except ProviderError as exc:
+                return exc
+            close = getattr(provider, "close", None)
+            if callable(close):
+                close()
+            return completion
+
+        worker = Worker(probe)
+        worker.signals.finished.connect(self._on_probe_finished)
+        worker.signals.failed.connect(self._on_probe_failed)
+        QThreadPool.globalInstance().start(worker)
+
+    def _reset_test_button(self) -> None:
+        self._testing = False
+        self.test_button.setEnabled(True)
+        self.test_button.setText(tr("settings.test_connection"))
+
+    def _on_probe_finished(self, result: object) -> None:
+        self._reset_test_button()
+        if isinstance(result, ProviderError):
+            self._on_probe_failed(str(result))
+            return
+        latency = int(getattr(result, "latency_ms", 0) or 0)
+        self.llm_status.setText(tr("settings.connection_ok", latency=latency))
+        self.info("success", tr("settings.connection_ok", latency=latency))
+
+    def _on_probe_failed(self, message: str) -> None:
+        self._reset_test_button()
+        self.llm_status.setText(tr("settings.connection_fail", error=message))
+        self.info("error", tr("settings.connection_fail", error=message))
+
+    def show_payload(self) -> None:
+        privacy = self.config.privacy
+        candidates = sanitise_candidates(SAMPLE_CANDIDATES, privacy)
+        prompt = build_prompt(
+            candidates,
+            language=self.config.ui.language,
+            task="junk",
+        )
+        dialog = PayloadPreviewDialog(prompt, self.window())
+        dialog.exec()
+        dialog.deleteLater()
+
+    def add_root(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, tr("settings.add_folder"))
+        if not folder:
+            return
+        existing = {self.roots_list.item(index).text() for index in range(self.roots_list.count())}
+        if folder in existing:
+            return
+        try:
+            policy = SafetyPolicy()
+            decision = policy.add_user_root(folder)
+            if not decision.accepted:
+                self.info("error", decision.reason)
+                return
+        except Exception as exc:  # pragma: no cover - defensive
+            self.info("error", str(exc))
+            return
+        self.roots_list.addItem(QListWidgetItem(folder))
+        self.config.safety.extra_allowlist_roots = [
+            self.roots_list.item(index).text() for index in range(self.roots_list.count())
+        ]
+        self.services.save()
+        self._flash_saved()
+
+    def remove_root(self) -> None:
+        row = self.roots_list.currentRow()
+        if row < 0:
+            return
+        self.roots_list.takeItem(row)
+        self.config.safety.extra_allowlist_roots = [
+            self.roots_list.item(index).text() for index in range(self.roots_list.count())
+        ]
+        self.services.save()
+        self._flash_saved()
+
+    def reset_defaults(self) -> None:
+        box = MessageBox(tr("settings.reset_defaults"), tr("settings.reset_confirm"), self.window())
+        if not box.exec():
+            return
+        self.services.store.save(default_config())
+        self._load_values()
+        apply_theme(self.config)
+        configure(self.config.ui.language)
+        window = self.window()
+        if hasattr(window, "retranslate"):
+            window.retranslate()  # type: ignore[operator]
+        self._flash_saved()
+
+    # -- misc -----------------------------------------------------------
+    def advisor(self) -> AiAdvisor:
+        return cast(AiAdvisor, self.services.advisor or self.services.build_advisor())
+
+    def info(self, level: str, message: str) -> None:
+        parent = self.window()
+        kwargs = {
+            "title": tr("common.success") if level == "success" else tr("common.warning"),
+            "content": message,
+            "parent": parent,
+            "position": InfoBarPosition.TOP_RIGHT,
+            "duration": 4500,
+        }
+        if level == "success":
+            InfoBar.success(**kwargs)
+        elif level == "error":
+            kwargs["title"] = tr("common.error")
+            InfoBar.error(**kwargs)
+        else:
+            InfoBar.warning(**kwargs)
+
+    def retranslate(self) -> None:
+        super().retranslate()
+        for row in self._rows:
+            row.retranslate()
+        self.key_edit.setPlaceholderText(tr("settings.key_placeholder"))
+        self.save_key_button.setText(tr("settings.save_key"))
+        self.test_button.setText(tr("settings.test_connection"))
+        self.preview_button.setText(tr("settings.preview_payload"))
+        self.add_root_button.setText(tr("settings.add_folder"))
+        self.remove_root_button.setText(tr("settings.remove_folder"))
+        self.reset_button.setText(tr("settings.reset_defaults"))
+        for index, name in enumerate(THEME_ORDER):
+            self.theme_combo.setItemText(index, tr(f"settings.theme_{name}"))
+        self._refresh_key_status()
+        self._flash_saved()

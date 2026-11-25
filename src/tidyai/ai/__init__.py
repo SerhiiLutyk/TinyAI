@@ -1,0 +1,59 @@
+"""AI advice layer: candidates in, validated verdicts out.
+
+The public surface is intentionally small: build a provider from configuration,
+wrap it in :class:`AiAdvisor`, and call :meth:`AiAdvisor.analyze`.  Nothing in
+this package can execute an action or bypass the safety layer.
+"""
+
+from __future__ import annotations
+
+from tidyai.ai.advisor import AiAdvisor, AiParseError, extract_json, parse_advice
+from tidyai.ai.base import (
+    AiProvider,
+    Completion,
+    MockProvider,
+    ProviderError,
+    ProviderUnavailableError,
+)
+from tidyai.ai.http_provider import (
+    AnthropicProvider,
+    GeminiProvider,
+    OpenAIProvider,
+    create_provider,
+    resolve_provider,
+)
+from tidyai.ai.models import Advice, Candidate, RawAdvice, RawVerdict, Verdict
+from tidyai.ai.prompt import (
+    Prompt,
+    build_payload,
+    build_prompt,
+    sanitise_candidates,
+    scrub_text,
+)
+
+__all__ = [
+    "Advice",
+    "AiAdvisor",
+    "AiParseError",
+    "AiProvider",
+    "AnthropicProvider",
+    "Candidate",
+    "Completion",
+    "GeminiProvider",
+    "MockProvider",
+    "OpenAIProvider",
+    "Prompt",
+    "ProviderError",
+    "ProviderUnavailableError",
+    "RawAdvice",
+    "RawVerdict",
+    "Verdict",
+    "build_payload",
+    "build_prompt",
+    "create_provider",
+    "extract_json",
+    "parse_advice",
+    "resolve_provider",
+    "sanitise_candidates",
+    "scrub_text",
+]

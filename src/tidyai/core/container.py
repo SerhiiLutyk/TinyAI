@@ -9,11 +9,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tidyai.core.config import AppConfig, ConfigStore
 from tidyai.core.db import Database
 from tidyai.core.events import EventBus
+
+if TYPE_CHECKING:
+    from tidyai.ai.advisor import AiAdvisor
 
 
 @dataclass
@@ -25,6 +28,7 @@ class Services:
     collector: object | None = None
     startup_loader: Callable[..., Any] | None = None
     cleaner: object | None = None
+    advisor: object | None = None
 
     @property
     def config(self) -> AppConfig:
@@ -35,3 +39,21 @@ class Services:
 
     def save(self, config: AppConfig | None = None) -> None:
         self.store.save(config)
+
+    def build_advisor(self) -> AiAdvisor:
+        """Construct the AI advisor for the current configuration.
+
+        Imported lazily so the core package stays free of AI dependencies and
+        tests can inject a fake advisor via :attr:`advisor`.
+        """
+        from tidyai.ai import AiAdvisor, resolve_provider  # noqa: PLC0415
+
+        llm = self.config.llm
+        provider, reason = resolve_provider(llm, self.store.get_api_key(llm.provider))
+        return AiAdvisor(
+            self.db,
+            provider,
+            llm=llm,
+            privacy=self.config.privacy,
+            degraded_reason=reason,
+        )

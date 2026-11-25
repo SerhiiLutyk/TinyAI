@@ -33,9 +33,9 @@ PROVIDER_LABELS: dict[str, str] = {
 
 DEFAULT_MODELS: dict[str, str] = {
     "mock": "rules-v1",
-    "gemini": "gemini-2.0-flash",
+    "gemini": "gemini-flash-latest",
     "openai": "gpt-4o-mini",
-    "anthropic": "claude-3-5-haiku-latest",
+    "anthropic": "claude-haiku-5-5",
 }
 
 DEFAULT_BASE_URLS: dict[str, str] = {

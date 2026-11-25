@@ -369,5 +369,15 @@
   "cleaner.restore_point_failed": "Could not create a restore point; the Recycle Bin is still used.",
   "cleaner.admin_note": "Administrator rights required",
   "cleaner.truncated": "Results were capped — rescan the category for the full list.",
-  "cleaner.skipped_protected": "{count} protected entries skipped"
+  "cleaner.skipped_protected": "{count} protected entries skipped",
+  "ai.advice_only": "AI advice is advisory only. Nothing is ever removed without your confirmation.",
+  "ai.payload_title": "What will be sent",
+  "ai.payload_hint": "This is the exact request. It contains anonymised metadata only — no file contents and no user name.",
+  "ai.payload_system": "System instruction",
+  "ai.payload_data": "Request data",
+  "ai.payload_copy": "Copy",
+  "ai.payload_copied": "Copied",
+  "ai.payload_send": "Send request",
+  "cleaner.ai_privacy": "Privacy settings removed every candidate, so nothing was sent.",
+  "settings.max_candidates": "Maximum items per AI request"
 }

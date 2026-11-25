@@ -30,6 +30,7 @@ from qfluentwidgets import (
     StrongBodyLabel,
 )
 
+from tidyai.ai import Advice, AiAdvisor, Candidate
 from tidyai.cleaner import (
     CleanCategory,
     CleanEnvironment,
@@ -49,7 +50,8 @@ from tidyai.safety import RiskLevel
 from tidyai.ui.theme import RISK_COLORS, SPACE_M, SPACE_S, accent_text, subtle_text
 from tidyai.ui.widgets.cards import GlassCard, IconBadge, RiskBadge, StatTile
 from tidyai.ui.widgets.page import Page, SectionTitle
-from tidyai.ui.widgets.workers import ProgressWorker
+from tidyai.ui.widgets.payload_dialog import confirm_payload
+from tidyai.ui.widgets.workers import ProgressWorker, Worker
 
 PREVIEW_LIMIT = 100
 
@@ -168,6 +170,8 @@ class CleanerPage(Page):
         self._result: ScanResult | None = None
         self._groups: dict[str, CleanGroup] = {}
         self._selection: set[str] = set()
+        self._advice: Advice | None = None
+        self._advising = False
         self._busy = False
         self._scanning = False
         self._cleaning = False
@@ -287,6 +291,13 @@ class CleanerPage(Page):
         selection_row.addStretch(1)
         card.content.addLayout(selection_row)
 
+        self.ai_button = PushButton(FluentIcon.ROBOT, tr("cleaner.ai_analyze"))
+        self.ai_button.setMinimumHeight(34)
+        self.ai_button.setToolTip(tr("ai.advice_only"))
+        self.ai_button.setEnabled(False)
+        self.ai_button.clicked.connect(self.analyze_with_ai)
+        card.content.addWidget(self.ai_button)
+
         self.clean_button = PrimaryPushButton(FluentIcon.BROOM, tr("cleaner.clean_now"))
         self.clean_button.setMinimumHeight(38)
         self.clean_button.setEnabled(False)
@@ -312,7 +323,12 @@ class CleanerPage(Page):
         card.content.addLayout(header)
         self.preview = QTreeWidget()
         self.preview.setHeaderLabels(
-            [tr("cleaner.path"), tr("cleaner.col_size"), tr("cleaner.col_risk")]
+            [
+                tr("cleaner.path"),
+                tr("cleaner.col_size"),
+                tr("cleaner.col_risk"),
+                tr("cleaner.col_reason"),
+            ]
         )
         self.preview.setRootIsDecorated(False)
         self.preview.setSelectionMode(QTreeWidget.SelectionMode.NoSelection)
@@ -321,6 +337,7 @@ class CleanerPage(Page):
         header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         card.content.addWidget(self.preview, 1)
         return card
 
@@ -365,6 +382,7 @@ class CleanerPage(Page):
             self._on_scan_failed("invalid scan result")
             return
         self._result = result
+        self._advice = None
         self._groups = {group.category_id: group for group in result.groups}
         self._selection = {
             group.category_id for group in result.groups if group.default_on and group.has_items
@@ -550,6 +568,86 @@ class CleanerPage(Page):
         self._cancel.set()
         self.status_label.setText(tr("cleaner.cancelled"))
 
+    # -- AI review ------------------------------------------------------
+    def _candidates(self) -> tuple[Candidate, ...]:
+        items = self._selected_items()
+        candidates: list[Candidate] = []
+        for item in items:
+            group = self._groups.get(item.category_id)
+            try:
+                candidates.append(
+                    Candidate(
+                        id=item.id,
+                        label=(item.path.name or str(item.path))[:120],
+                        folder=shorten_path(item.path.parent, parts=3)[:160],
+                        size_bytes=item.size_bytes,
+                        file_count=item.file_count,
+                        rule_risk=group.risk if group is not None else RiskLevel.REVIEW,
+                        kind="junk",
+                    )
+                )
+            except ValueError:  # pragma: no cover - defensive against odd names
+                continue
+        return tuple(candidates)
+
+    def analyze_with_ai(self) -> None:
+        if self._busy or self._result is None:
+            return
+        candidates = self._candidates()
+        if not candidates:
+            self.info("warning", tr("cleaner.no_category_selected"))
+            return
+        advisor = cast(AiAdvisor, self.services.advisor or self.services.build_advisor())
+        language = self.services.config.ui.language
+        if self.services.config.llm.always_preview:
+            prompt = advisor.preview(candidates, language=language, task="junk")
+            if prompt is None:
+                self.info("warning", tr("cleaner.ai_privacy"))
+                return
+            if not confirm_payload(prompt, self.window()):
+                return
+        self._advising = True
+        self.ai_button.setEnabled(False)
+        self.ai_button.setText(tr("cleaner.ai_analyzing"))
+        self.status_label.setText(tr("cleaner.ai_analyzing"))
+        worker = Worker(advisor.analyze, candidates, language=language, task="junk")
+        worker.signals.finished.connect(self._on_advice_finished)
+        worker.signals.failed.connect(self._on_advice_failed)
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_advice_finished(self, advice: object) -> None:
+        self._advising = False
+        self.ai_button.setText(tr("cleaner.ai_analyze"))
+        self.ai_button.setEnabled(not self._busy)
+        if not isinstance(advice, Advice):
+            self._on_advice_failed("invalid advice result")
+            return
+        if not advice.used:
+            self._advice = None
+            self._refresh_preview()
+            self.info("warning", tr("cleaner.ai_failed"))
+            self.status_label.setText(advice.error or tr("cleaner.ai_failed"))
+            return
+        self._advice = advice
+        self._refresh_preview()
+        done = tr("cleaner.ai_done", count=len(advice.verdicts))
+        self.status_label.setText(advice.summary or done)
+        InfoBar.success(
+            title=tr("common.success"),
+            content=tr("cleaner.ai_done", count=len(advice.verdicts)),
+            parent=self.window(),
+            position=InfoBarPosition.TOP_RIGHT,
+            duration=4000,
+        )
+
+    def _on_advice_failed(self, message: str) -> None:
+        self._advising = False
+        self.ai_button.setText(tr("cleaner.ai_analyze"))
+        self.ai_button.setEnabled(not self._busy)
+        self._advice = None
+        self._refresh_preview()
+        self.info("warning", f"{tr('cleaner.ai_failed')} {message}")
+
     # -- selection ------------------------------------------------------
     def select_safe(self) -> None:
         self._selection = {
@@ -604,6 +702,7 @@ class CleanerPage(Page):
         self.tile_selected.set_value(format_bytes(total))
         self.tile_categories.set_value(format_count(result.category_count) if result else "—")
         self.clean_button.setEnabled(bool(items) and not self._busy)
+        self.ai_button.setEnabled(bool(items) and not self._busy and not self._advising)
         self._refresh_preview()
         if not items and result is None:
             self.status_label.setText(tr("cleaner.plan_empty"))
@@ -616,17 +715,23 @@ class CleanerPage(Page):
             return
         items.sort(key=lambda item: item.size_bytes, reverse=True)
         shown = items[:PREVIEW_LIMIT]
+        advice = self._advice
         for item in shown:
             group = self._groups.get(item.category_id)
-            risk = group.risk.value if group is not None else "review"
+            rule_risk = group.risk if group is not None else RiskLevel.REVIEW
+            verdict = advice.verdicts.get(item.id) if advice is not None else None
+            risk = verdict.final_risk.value if verdict is not None else rule_risk.value
+            reason = verdict.reason if verdict is not None else ""
             row = QTreeWidgetItem(
                 [
                     shorten_path(item.path, parts=2),
                     format_bytes(item.size_bytes),
                     tr(f"risk.{risk}"),
+                    reason,
                 ]
             )
             row.setToolTip(0, str(item.path))
+            row.setToolTip(3, reason)
             row.setForeground(2, QColor(RISK_COLORS.get(risk, "#8A949E")))
             self.preview.addTopLevelItem(row)
         remaining = len(items) - len(shown)
@@ -638,6 +743,7 @@ class CleanerPage(Page):
         self._busy = busy
         self.scan_button.setEnabled(not busy)
         self.clean_button.setEnabled(not busy and bool(self._selected_items()))
+        self.ai_button.setEnabled(not busy and not self._advising and bool(self._selected_items()))
         self.select_safe_button.setEnabled(not busy)
         self.select_none_button.setEnabled(not busy)
         self.cancel_button.setVisible(busy)
@@ -668,5 +774,17 @@ class CleanerPage(Page):
         self.cancel_button.setText(tr("cleaner.cancel"))
         self.dry_check.setText(tr("cleaner.dry_run"))
         self.permanent_check.setText(tr("cleaner.permanent"))
+        self.ai_button.setText(
+            tr("cleaner.ai_analyzing") if self._advising else tr("cleaner.ai_analyze")
+        )
+        self.preview.setHeaderLabels(
+            [
+                tr("cleaner.path"),
+                tr("cleaner.col_size"),
+                tr("cleaner.col_risk"),
+                tr("cleaner.col_reason"),
+            ]
+        )
+        self._refresh_preview()
         for card in self.cards.values():
             card.retranslate()
