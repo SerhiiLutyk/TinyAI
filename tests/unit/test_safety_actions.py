@@ -272,3 +272,13 @@ def test_summarize_risks() -> None:
     assert summarize_risks(
         [RiskLevel.SAFE, RiskLevel.SAFE, RiskLevel.REVIEW, "keep", "garbage"]
     ) == {"safe": 2, "review": 2, "keep": 1}
+
+
+def test_tweaks_must_come_from_the_catalogue() -> None:
+    request = ActionRequest(type="apply_tweak", target_id="game_mode")
+    assert validate_action(request, tweak_ids=("game_mode",)).allowed
+    assert validate_action(request).reason == "unknown_tweak"
+    verdicts = validate_actions([request], tweak_ids=("other",))
+    assert verdicts[0].reason == "unknown_tweak"
+    extra = ActionRequest(type="apply_tweak", target_id="game_mode", params={"value": 5})
+    assert not validate_action(extra, tweak_ids=("game_mode",)).allowed

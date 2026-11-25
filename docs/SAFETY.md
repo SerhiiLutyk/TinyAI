@@ -230,3 +230,11 @@ or write to the registry.
 Elevation widens what Windows permits, not what TidyAI proposes: allowlist,
 denylist, confirmation and audit are identical. The trade-off is that a defect
 would have more reach, so elevation is never automatic.
+
+## Settings and processes
+
+| Operation | Limit | Undo |
+|---|---|---|
+| `apply_tweak` | id from the built-in catalogue; HKCU only | previous value or absence restored |
+| Startup switch | same validator as the AI action | stored original |
+| Close application | user click only; protected list; `WM_CLOSE` | the app decides whether to close |

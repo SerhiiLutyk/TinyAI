@@ -38,6 +38,7 @@ class Services:
     process_loader: Callable[..., Any] | None = None
     local_server: object | None = None
     analyzer: object | None = None
+    app_closer: Callable[[str], int] | None = None
     admin_checker: Callable[[], bool] | None = None
     elevator: Callable[[], bool] | None = None
 
@@ -75,9 +76,9 @@ class Services:
     def top_processes(self, limit: int = 8) -> list[ProcessInfo]:
         loader = self.process_loader
         if loader is None:
-            from tidyai.system.processes import top_processes  # noqa: PLC0415
+            from tidyai.actions.processes import sample_processes  # noqa: PLC0415
 
-            loader = top_processes
+            loader = sample_processes
         return cast("list[ProcessInfo]", loader(limit))
 
     def capture_baseline(self) -> None:

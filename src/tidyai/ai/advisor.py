@@ -43,7 +43,7 @@ from tidyai.ai.plan import (
 from tidyai.ai.prompt import Prompt, build_prompt, sanitise_candidates, scrub_text
 from tidyai.core.config import LLMConfig, PrivacyConfig
 from tidyai.core.db import Database
-from tidyai.safety import RiskLevel, merge_verdict, parse_risk
+from tidyai.safety import ActionType, RiskLevel, merge_verdict, parse_risk
 
 _ResultT = TypeVar("_ResultT")
 _CACHE_LIMIT = 64
@@ -272,8 +272,13 @@ class AiAdvisor:
                 return result
             # Small local models often miss obvious steps, so the rule plan is
             # appended.  Duplicates are merged later; every action is validated.
-            rules = parse_plan(rule_plan(payload), provider="rules")
-            return replace(result, actions=result.actions + rules.actions)
+            rules = parse_plan(rule_plan(payload), provider="rules").actions
+            if context.goal:
+                # With a stated wish ("keep Discord") the rules must not add
+                # startup changes the model deliberately left out.
+                wanted = (ActionType.APPLY_TWEAK, ActionType.SET_POWER_PLAN)
+                rules = tuple(action for action in rules if action.type in wanted)
+            return replace(result, actions=result.actions + rules)
         fallback = parse_plan(rule_plan(payload), provider="rules")
         return replace(fallback, used_ai=False, error=error)
 

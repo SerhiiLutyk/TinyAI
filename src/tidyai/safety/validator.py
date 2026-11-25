@@ -50,6 +50,7 @@ _ACTION_PARAM_KEYS: dict[ActionType, frozenset[str]] = {
     ActionType.SET_POWER_PLAN: frozenset({"guid"}),
     ActionType.CLEAR_CATEGORY: frozenset(),
     ActionType.SUGGEST_MANUAL: frozenset({"text"}),
+    ActionType.APPLY_TWEAK: frozenset(),
 }
 
 
@@ -332,6 +333,7 @@ def validate_action(
     *,
     startup_scopes: Mapping[str, str] | None = None,
     category_ids: Iterable[str] | None = None,
+    tweak_ids: Iterable[str] | None = None,
 ) -> ActionVerdict:
     """Validate one optimizer action against the strict whitelist."""
     scopes = startup_scopes or {}
@@ -357,6 +359,11 @@ def validate_action(
             return ActionVerdict(False, "power_plan_not_allowed")
         return ActionVerdict(True, "allowed", request, {"guid": guid})
 
+    if request.type is ActionType.APPLY_TWEAK:
+        if request.target_id not in set(tweak_ids or ()):
+            return ActionVerdict(False, "unknown_tweak")
+        return ActionVerdict(True, "allowed", request, {})
+
     if request.type is ActionType.CLEAR_CATEGORY:
         if request.target_id not in categories:
             return ActionVerdict(False, "unknown_category")
@@ -374,9 +381,16 @@ def validate_actions(
     *,
     startup_scopes: Mapping[str, str] | None = None,
     category_ids: Iterable[str] | None = None,
+    tweak_ids: Iterable[str] | None = None,
 ) -> list[ActionVerdict]:
     categories = tuple(category_ids or ())
+    tweaks = tuple(tweak_ids or ())
     return [
-        validate_action(request, startup_scopes=startup_scopes, category_ids=categories)
+        validate_action(
+            request,
+            startup_scopes=startup_scopes,
+            category_ids=categories,
+            tweak_ids=tweaks,
+        )
         for request in requests
     ]

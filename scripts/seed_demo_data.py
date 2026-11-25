@@ -19,7 +19,7 @@ from typing import ClassVar
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from tidyai.actions import OptimizerService, StartupController  # noqa: E402
+from tidyai.actions import OptimizerService, StartupController, TweakController  # noqa: E402
 from tidyai.cleaner import (  # noqa: E402
     CleanEnvironment,
     CleanerScanner,
@@ -270,9 +270,10 @@ def build_demo_services(work: Path, *, language: str = "uk", theme: str = "dark"
     optimizer = OptimizerService(
         db,
         startup_loader=demo_startup,
-        process_loader=list,
+        process_loader=demo_processes,
         controller=StartupController(work / "Startup", work / "backup", registry=DemoRegistry()),
         power_backend=DemoPower(),
+        tweaks=TweakController(DemoRegistry()),
         restore_point_factory=no_restore,
     )
     services.optimizer = optimizer

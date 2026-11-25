@@ -90,6 +90,7 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
                                 "disable_startup_entry",
                                 "set_power_plan",
                                 "clear_category",
+                                "apply_tweak",
                                 "suggest_manual",
                             ],
                         },

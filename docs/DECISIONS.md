@@ -229,3 +229,21 @@ kernel time spent opening folders, which releases the interpreter lock. Solid
 state drives get eight threads, spinning disks two. Reading the NTFS file table
 directly would be faster still but needs administrator rights and a raw-volume
 parser, which is out of scope.
+
+## D-033 — The optimizer may change a fixed catalogue of user settings
+
+Seven well-known values under `HKEY_CURRENT_USER` can be written, each with the
+previous value stored for undo. The model refers to them only by id through the
+new `apply_tweak` action. Anything outside the catalogue is refused by the
+registry backend itself.
+
+## D-034 — Flipping a switch is the confirmation
+
+Startup and settings switches act immediately because the user chose that exact
+item; they are audited and undoable. Model plans still need a confirmation
+dialog.
+
+## D-035 — Applications are asked to close, never terminated
+
+Closing posts `WM_CLOSE` to visible windows, protected system and security
+processes are excluded, and no AI action can reach it.

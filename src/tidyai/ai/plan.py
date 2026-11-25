@@ -21,11 +21,36 @@ from tidyai.safety import ActionRequest
 OptimizeMode = Literal["performance", "balanced", "quality"]
 MAX_ACTIONS = 25
 
+#: What each catalogue setting does, told to the model.
+TWEAK_MEANINGS: dict[str, str] = {
+    "game_mode": "Windows Game Mode gives games priority",
+    "game_recording_off": "turns off background game recording, which costs FPS",
+    "transparency_off": "turns off window transparency effects",
+    "taskbar_animations_off": "turns off taskbar animations",
+    "window_animations_off": "turns off minimise and maximise animations",
+    "faster_menus": "menus open without delay",
+    "suggestions_off": "turns off Windows tips and suggested apps",
+}
+
+_GOALS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("fps", "ігр", "игр", "game", "лаг", "lag"), "games"),
+    (("батар", "заряд", "автоном", "battery", "тих", "quiet"), "battery"),
+    (("вмика", "включа", "завантаж", "boot", "start", "запуск"), "boot"),
+)
+
+
+def goal_kind(goal: str) -> str:
+    """``games``, ``battery``, ``boot`` or an empty string."""
+    text = goal.lower()
+    return next((kind for words, kind in _GOALS if any(word in text for word in words)), "")
+
+
 POWER_PLAN_FOR_MODE: dict[str, str] = {
     "performance": "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
     "balanced": "381b4222-f694-41f0-9685-ff5bb260df2e",
     "quality": "381b4222-f694-41f0-9685-ff5bb260df2e",
 }
+POWER_SAVER = "a1841308-3541-4fab-bc81-f71556f20b4a"
 
 
 @dataclass(frozen=True)
@@ -45,6 +70,13 @@ class ProcessFact:
 
 
 @dataclass(frozen=True)
+class TweakFact:
+    id: str
+    enabled: bool = False
+    modes: Sequence[str] = ()
+
+
+@dataclass(frozen=True)
 class PlanContext:
     """Anonymised facts the optimizer is allowed to share with a model."""
 
@@ -55,6 +87,9 @@ class PlanContext:
     power_plan: str = ""
     power_plans: Sequence[str] = ()
     categories: Sequence[str] = ()
+    tweaks: Sequence[TweakFact] = ()
+    #: What the user wants, in their own words.
+    goal: str = ""
 
 
 class RawPlan(BaseModel):
@@ -123,7 +158,18 @@ def build_plan_payload(
         "power_plan": context.power_plan,
         "power_plans": list(context.power_plans),
         "categories": list(context.categories),
+        "tweaks": [
+            {
+                "id": tweak.id,
+                "meaning": TWEAK_MEANINGS.get(tweak.id, ""),
+                "enabled": tweak.enabled,
+                "recommended_for": list(tweak.modes),
+            }
+            for tweak in context.tweaks
+        ],
     }
+    if context.goal:
+        payload["goal"] = scrub_text(context.goal, name, limit=300)
     if privacy.send_startup_entries:
         payload["startup_entries"] = [
             {
@@ -248,7 +294,14 @@ def rule_plan(payload: Mapping[str, Any]) -> dict[str, Any]:
     system = system if isinstance(system, dict) else {}
     actions: list[dict[str, Any]] = []
 
+    goal = goal_kind(str(payload.get("goal", "")))
+    mode = {"games": "performance", "battery": "quality", "boot": "performance"}.get(goal, mode)
     wanted_impact = {"performance": {"high", "medium"}, "balanced": {"high"}}.get(mode, set())
+    if goal == "boot":
+        wanted_impact = {"high", "medium"}
+    elif goal == "games":
+        # Startup programs barely affect FPS, and game launchers are wanted.
+        wanted_impact = set()
     for entry in payload.get("startup_entries", []):
         if not isinstance(entry, dict):
             continue
@@ -266,7 +319,34 @@ def rule_plan(payload: Mapping[str, Any]) -> dict[str, Any]:
                 }
             )
 
+    for tweak in payload.get("tweaks", []):
+        if not isinstance(tweak, dict) or tweak.get("enabled"):
+            continue
+        identifier = str(tweak.get("id", ""))
+        suits = mode in tweak.get("recommended_for", [])
+        if goal == "games":
+            suits = identifier in ("game_mode", "game_recording_off", "transparency_off")
+        elif goal == "battery":
+            suits = identifier in ("transparency_off", "game_recording_off")
+        elif goal == "boot":
+            suits = False
+        if suits:
+            actions.append(
+                {
+                    "type": "apply_tweak",
+                    "target_id": identifier,
+                    "params": {},
+                    "reason": _text(
+                        language,
+                        "Відповідає вашій меті; зміну можна скасувати.",
+                        "Fits your goal and can be undone.",
+                    ),
+                }
+            )
+
     guid = POWER_PLAN_FOR_MODE.get(mode, POWER_PLAN_FOR_MODE["balanced"])
+    if goal == "battery":
+        guid = POWER_SAVER
     available = [str(item).lower() for item in payload.get("power_plans", [])]
     if guid in available and str(payload.get("power_plan", "")).lower() != guid:
         actions.append(
@@ -319,8 +399,8 @@ def rule_plan(payload: Mapping[str, Any]) -> dict[str, Any]:
     if mode == "performance":
         tips.append(
             (
-                "Увімкніть «Ігровий режим» і оновіть драйвер відеокарти.",
-                "Enable Game Mode and update your graphics driver.",
+                "Оновіть драйвер відеокарти з сайту виробника.",
+                "Update your graphics driver from the vendor's site.",
             )
         )
     if mode == "quality":
@@ -446,20 +526,30 @@ def rule_answer(payload: Mapping[str, Any]) -> dict[str, str]:
     return {"answer": "\n".join(lines)}
 
 
+_VERBS: dict[str, tuple[str, str]] = {
+    "startup entry": ("вимкнути автозапуск", "disable at start-up"),
+    "running program": ("закрити", "close"),
+}
+
+
 def rule_explain(payload: Mapping[str, Any]) -> dict[str, str]:
     """Offline answer about a file, straight from the local knowledge base."""
     language = str(payload.get("language", "uk"))
     item = payload.get("item")
     item = item if isinstance(item, dict) else {}
     verdict = str(item.get("rule_verdict", "keep"))
+    # The verb depends on what is being asked about.
+    uk_verb, en_verb = _VERBS.get(str(item.get("kind", "")), ("видалити", "delete"))
     advice = {
-        "safe": _text(language, "Висновок: можна видалити.", "Verdict: safe to delete."),
+        "safe": _text(language, f"Висновок: можна {uk_verb}.", f"Verdict: safe to {en_verb}."),
         "review": _text(
             language,
-            "Висновок: вирішуйте після перегляду вмісту.",
-            "Verdict: look at it before deciding.",
+            f"Висновок: подумайте, перш ніж {uk_verb}.",
+            f"Verdict: think before you {en_verb}.",
         ),
-        "keep": _text(language, "Висновок: краще не видаляти.", "Verdict: better keep it."),
+        "keep": _text(
+            language, f"Висновок: краще не {uk_verb}.", f"Verdict: better not {en_verb}."
+        ),
     }.get(verdict, "")
     note = str(item.get("rule_note", "")).strip()
     return {"answer": f"{note}\n{advice}".strip(), "verdict": verdict}

@@ -10,7 +10,7 @@ from pytestqt.qtbot import QtBot
 import tidyai.ui.pages.history as history_ui
 import tidyai.ui.pages.optimizer as optimizer_ui
 from tests.unit.test_optimizer import RUN, FakePower, FakeRegistry, entry
-from tidyai.actions import OptimizerService, StartupController
+from tidyai.actions import OptimizerService, StartupController, TweakController
 from tidyai.ai import AiAdvisor, MockProvider
 from tidyai.core.config import LLMConfig, PrivacyConfig
 from tidyai.core.container import Services
@@ -48,6 +48,7 @@ def wired(services: Services, tmp_path: Path) -> Services:
             registry=FakeRegistry({(RUN, "Steam"): ("steam.exe", 1)}),
         ),
         power_backend=FakePower(),
+        tweaks=TweakController(FakeRegistry()),
         restore_point_factory=lambda: RestorePointResult(created=False, reason="admin_required"),
     )
     return services
@@ -64,25 +65,27 @@ def test_optimize_then_undo_from_history(
     window.show()
     page = window.optimizer_page
     window.show_page("optimizer")
+    qtbot.waitUntil(lambda: page._state is not None and not page._busy, timeout=5000)
     page.set_mode("performance")
     assert not page.apply_button.isEnabled()
     page.analyze()
     qtbot.waitUntil(lambda: page._result is not None and not page._busy, timeout=5000)
     boxes = [card.checkbox for card in page.cards if card.checkbox is not None]
-    assert boxes and page.startup_table.topLevelItemCount() == 1
+    assert boxes and len(page.startup_rows) == 1
     for box in boxes:
         box.setChecked(True)
     assert page.apply_button.isEnabled()
     page.apply_selected()
     qtbot.waitUntil(lambda: not page._busy, timeout=5000)
-    assert len(wired.db.list_actions()) == 2
+    changes = len(boxes)
+    assert len(wired.db.list_actions()) == changes
     assert wired.db.first_metrics("before") is not None
 
     history = window.history_page
     window.show_page("history")
     history.refresh()
     table = history.tables["changes"]
-    assert table.topLevelItemCount() == 2
+    assert table.topLevelItemCount() == changes
     assert not history.undo_button.isEnabled()
     table.topLevelItem(0).setSelected(True)
     assert history.undo_button.isEnabled()

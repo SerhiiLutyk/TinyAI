@@ -38,6 +38,7 @@ from tidyai.ai.plan import (
     PlanContext,
     ProcessFact,
     StartupFact,
+    TweakFact,
 )
 from tidyai.ai.prompt import (
     Prompt,
@@ -74,6 +75,7 @@ __all__ = [
     "RawAdvice",
     "RawVerdict",
     "StartupFact",
+    "TweakFact",
     "Verdict",
     "build_payload",
     "build_prompt",

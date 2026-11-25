@@ -113,6 +113,7 @@ def main() -> int:
 
     window.show_page("optimizer")
     optimizer = window.optimizer_page
+    settle(lambda: optimizer._state is not None and not optimizer._busy)
     optimizer.set_mode("performance")
     optimizer.analyze()
     settle(lambda: optimizer._result is not None)
@@ -122,6 +123,13 @@ def main() -> int:
     optimizer.findChild(QScrollArea).verticalScrollBar().setValue(0)
     settle()
     grab("optimizer")
+    for section in ("startup", "tweaks", "processes"):
+        optimizer.show_section(section)
+        if section == "startup":
+            optimizer.explain_startup(optimizer.startup_rows[0])
+        settle()
+        grab(f"optimizer_{section}")
+    optimizer.show_section("overview")
 
     window.show_page("assistant")
     assistant = window.assistant_page

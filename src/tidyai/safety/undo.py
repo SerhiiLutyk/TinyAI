@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 class UndoKind(StrEnum):
     STARTUP_ENTRY = "startup_entry"
     POWER_PLAN = "power_plan"
+    TWEAK = "tweak"
     CUSTOM = "custom"
 
 

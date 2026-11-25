@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -12,8 +12,16 @@ from loguru import logger
 
 from tidyai.actions.context import system_summary
 from tidyai.actions.startup import StartupController, StartupError, is_protected
+from tidyai.actions.tweaks import TWEAK_IDS, TWEAKS, TweakController, find_tweak
 from tidyai.ai.advisor import AiAdvisor
-from tidyai.ai.plan import OptimizeMode, Plan, PlanContext, ProcessFact, StartupFact
+from tidyai.ai.plan import (
+    OptimizeMode,
+    Plan,
+    PlanContext,
+    ProcessFact,
+    StartupFact,
+    TweakFact,
+)
 from tidyai.core import paths
 from tidyai.core.db import Database
 from tidyai.safety import (
@@ -34,7 +42,9 @@ from tidyai.system.processes import ProcessInfo, top_processes
 from tidyai.system.startup import StartupEntry, collect_startup_entries
 
 CLEAN_CATEGORY_IDS: tuple[str, ...] = ("temp", "browser", "app", "thumbnails", "crash", "wer")
-EXECUTABLE_TYPES = frozenset({ActionType.DISABLE_STARTUP_ENTRY, ActionType.SET_POWER_PLAN})
+EXECUTABLE_TYPES = frozenset(
+    {ActionType.DISABLE_STARTUP_ENTRY, ActionType.SET_POWER_PLAN, ActionType.APPLY_TWEAK}
+)
 
 
 class PowerBackend(Protocol):
@@ -63,6 +73,7 @@ class OptimizerState:
     entries: tuple[StartupEntry, ...] = ()
     plans: tuple[power.PowerPlan, ...] = ()
     processes: tuple[ProcessInfo, ...] = ()
+    tweaks: Mapping[str, bool] = field(default_factory=dict)
 
     @property
     def active_plan(self) -> power.PowerPlan | None:
@@ -121,11 +132,13 @@ class OptimizerService:
         power_backend: PowerBackend | None = None,
         require_restore_point: bool = True,
         restore_point_factory: Callable[[], RestorePointResult] | None = None,
+        tweaks: TweakController | None = None,
     ) -> None:
         self.db = db
         self._load_startup = startup_loader
         self._load_processes = process_loader
         self.controller = controller or _default_controller()
+        self.tweaks = tweaks or TweakController()
         self.power: PowerBackend = power_backend or WindowsPower()
         self.require_restore_point = require_restore_point
         self._restore_factory = restore_point_factory or (
@@ -135,10 +148,15 @@ class OptimizerService:
         self.undo_registry = UndoRegistry()
         self.undo_registry.register(UndoKind.STARTUP_ENTRY, self.controller.restore)
         self.undo_registry.register(UndoKind.POWER_PLAN, self._restore_power)
+        self.undo_registry.register(UndoKind.TWEAK, self.tweaks.restore)
 
     # -- facts ----------------------------------------------------------
     def gather(
-        self, mode: OptimizeMode = "balanced", snapshot: SystemSnapshot | None = None
+        self,
+        mode: OptimizeMode = "balanced",
+        snapshot: SystemSnapshot | None = None,
+        *,
+        goal: str = "",
     ) -> OptimizerState:
         entries = tuple(self._load_startup())
         plans = tuple(self.power.list_plans())
@@ -148,6 +166,7 @@ class OptimizerService:
             logger.debug("Process sampling failed: {}", exc)
             processes = ()
         active = next((plan.guid for plan in plans if plan.is_active), "")
+        tweaks = self.tweaks.states()
         context = PlanContext(
             mode=mode,
             system={} if snapshot is None else system_summary(snapshot),
@@ -169,8 +188,14 @@ class OptimizerService:
             power_plan=active,
             power_plans=tuple(plan.guid for plan in plans if plan.guid in ALLOWED_POWER_PLANS),
             categories=CLEAN_CATEGORY_IDS,
+            tweaks=tuple(
+                TweakFact(id=tweak.id, enabled=tweaks[tweak.id], modes=tweak.modes)
+                for tweak in TWEAKS
+                if tweak.id in tweaks
+            ),
+            goal=goal,
         )
-        return OptimizerState(context, entries, plans, processes)
+        return OptimizerState(context, entries, plans, processes, tweaks)
 
     # -- planning -------------------------------------------------------
     def recommend(
@@ -208,6 +233,7 @@ class OptimizerService:
             action,
             startup_scopes={entry.id: entry.scope for entry in state.entries},
             category_ids=state.context.categories,
+            tweak_ids=TWEAK_IDS,
         )
         allowed, reason = verdict.allowed, "" if verdict.allowed else verdict.reason
         subject, detail = action.target_id, ""
@@ -225,6 +251,9 @@ class OptimizerService:
             key = f"{action.type.value}:{guid}"
             if allowed and guid not in {plan.guid for plan in state.plans}:
                 allowed, reason = False, "power_plan_missing"
+        elif action.type is ActionType.APPLY_TWEAK:
+            if allowed and state.tweaks.get(action.target_id) is not False:
+                allowed, reason = False, "already_applied"
         elif action.type is ActionType.SUGGEST_MANUAL:
             subject = str(params.get("text", action.reason))
             key = f"{action.type.value}:{subject}"
@@ -258,7 +287,9 @@ class OptimizerService:
             ids.append(
                 self.db.add_action(
                     kind,
-                    item.subject,
+                    item.action.target_id
+                    if item.action.type is ActionType.APPLY_TWEAK
+                    else item.subject,
                     payload={"reason": item.action.reason},
                     undo=record.model_dump(mode="json"),
                     undoable=record.reversible,
@@ -269,6 +300,11 @@ class OptimizerService:
         return ApplyReport(tuple(applied), tuple(failed), restore, tuple(ids))
 
     def _execute(self, item: Recommendation, state: OptimizerState) -> UndoRecord:
+        if item.action.type is ActionType.APPLY_TWEAK:
+            tweak = find_tweak(item.action.target_id)
+            if tweak is None:  # pragma: no cover - validated just above
+                raise StartupError("unknown setting")
+            return self.tweaks.set(tweak, True)
         if item.action.type is ActionType.DISABLE_STARTUP_ENTRY:
             entry = state.entry(item.action.target_id)
             if entry is None:  # pragma: no cover - validated just above
@@ -287,6 +323,57 @@ class OptimizerService:
             data={"previous": previous, "applied": guid},
             description=f"Power plan changed to {item.subject or guid}",
         )
+
+    # -- direct switches (the user flips them, no model involved) -----------
+    def set_tweak(self, tweak_id: str, enabled: bool) -> UndoResult:
+        """Turn one catalogue setting on or off."""
+        tweak = find_tweak(tweak_id)
+        if tweak is None:
+            return UndoResult.failure("unknown setting")
+        kind = ActionType.APPLY_TWEAK.value
+        if not enabled:
+            # Going back to exactly what was there beats writing a default.
+            earlier = self.applied_action(kind, tweak_id)
+            if earlier is not None:
+                result = self.undo(earlier)
+                if not result.ok or not self.tweaks.is_on(tweak):
+                    return result
+        try:
+            if self.require_restore_point:
+                self._restore_point_once()
+            record = self.tweaks.set(tweak, enabled)
+        except (StartupError, OSError) as exc:
+            self.db.add_audit("optimize", kind, tweak_id, "failed", detail=str(exc)[:300])
+            return UndoResult.failure(str(exc))
+        self.db.add_action(
+            kind,
+            tweak_id,
+            payload={"enabled": enabled},
+            undo=record.model_dump(mode="json"),
+        )
+        self.db.add_audit("optimize", kind, tweak_id, "ok", detail=f"enabled={enabled}")
+        return UndoResult.success()
+
+    def disable_startup(self, state: OptimizerState, entry_id: str) -> ApplyReport:
+        """Switch one startup entry off, with the same checks as any action."""
+        action = ActionRequest(type=ActionType.DISABLE_STARTUP_ENTRY, target_id=entry_id)
+        return self.apply(state, [self._describe(action, state)])
+
+    def disabled_startup(self) -> list[tuple[int, str]]:
+        """``(action id, name)`` of entries switched off here and still off."""
+        kind = ActionType.DISABLE_STARTUP_ENTRY.value
+        return [
+            (row.id, row.target)
+            for row in self.db.list_actions(limit=1000)
+            if row.kind == kind and row.status == "applied" and row.undoable
+        ]
+
+    def applied_action(self, kind: str, target: str) -> int | None:
+        """The newest still-applied change of this kind that enabled something."""
+        for row in self.db.list_actions(limit=1000):
+            if row.kind == kind and row.target == target and row.status == "applied":
+                return row.id if row.payload.get("enabled", True) else None
+        return None
 
     def undo(self, action_id: int) -> UndoResult:
         action = next(

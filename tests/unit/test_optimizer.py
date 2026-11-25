@@ -8,7 +8,13 @@ from pathlib import Path
 
 import pytest
 
-from tidyai.actions import OptimizerService, StartupController, StartupError, WinRegistry
+from tidyai.actions import (
+    OptimizerService,
+    StartupController,
+    StartupError,
+    TweakController,
+    WinRegistry,
+)
 from tidyai.actions.startup import ALLOWED_RUN_KEYS, run_command
 from tidyai.ai import AiAdvisor, Completion, MockProvider, PlanContext, ProviderError
 from tidyai.ai.plan import build_plan_payload, parse_plan
@@ -126,6 +132,7 @@ def service(
         process_loader=list,
         controller=controller,
         power_backend=power or FakePower(),
+        tweaks=TweakController(FakeRegistry()),
         restore_point_factory=lambda: RestorePointResult(created=False, reason="admin_required"),
     )
 
@@ -226,7 +233,8 @@ def test_recommend_apply_and_undo(db: Database, controller: StartupController) -
     result = optimizer.recommend(state, advisor(db), language="en")
     kinds = {item.action.type for item in result.items}
     assert {ActionType.DISABLE_STARTUP_ENTRY, ActionType.SET_POWER_PLAN} <= kinds
-    report = optimizer.apply(state, result.items)
+    chosen = [i for i in result.items if i.action.type is not ActionType.APPLY_TWEAK]
+    report = optimizer.apply(state, chosen)
     assert len(report.applied) == 2
     assert not report.failed
     assert power.active == HIGH
@@ -247,7 +255,8 @@ def test_apply_reports_failures(db: Database, controller: StartupController) -> 
     state = optimizer.gather("performance")
     result = optimizer.recommend(state, advisor(db))
     power.fail = True
-    report = optimizer.apply(state, result.items)
+    chosen = [i for i in result.items if i.action.type is not ActionType.APPLY_TWEAK]
+    report = optimizer.apply(state, chosen)
     assert len(report.failed) == 2
     assert not report.applied
     assert optimizer.apply(state, []).applied == ()

@@ -108,6 +108,7 @@ class ActionType(StrEnum):
     SET_POWER_PLAN = "set_power_plan"
     SUGGEST_MANUAL = "suggest_manual"
     CLEAR_CATEGORY = "clear_category"
+    APPLY_TWEAK = "apply_tweak"
 
 
 class ActionRequest(BaseModel):

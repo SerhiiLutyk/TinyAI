@@ -20,7 +20,7 @@ from tidyai.ai.local import (
     schema_for,
     system_for,
 )
-from tidyai.ai.plan import PlanContext, build_chat_prompt
+from tidyai.ai.plan import PlanContext, StartupFact, build_chat_prompt
 from tidyai.core.config import LLMConfig, PrivacyConfig
 from tidyai.core.container import Services
 from tidyai.core.db import Database
@@ -218,3 +218,17 @@ def test_local_plan_is_completed_by_rules(db: Database) -> None:
     assert plan.used_ai
     assert plan.summary == "s"
     assert plan.actions
+
+
+def test_rules_do_not_override_a_stated_goal(db: Database) -> None:
+    body = {"message": {"content": json.dumps({"summary": "s", "actions": []})}}
+    provider = ollama(lambda _request: httpx.Response(200, json=body))
+    advisor = AiAdvisor(db, provider, llm=LLMConfig(), privacy=PrivacyConfig())
+    context = PlanContext(
+        mode="performance",
+        goal="faster boot but keep Discord",
+        startup=(StartupFact("s_1", "Discord", impact="high"),),
+        categories=("temp",),
+    )
+    kinds = {action.type.value for action in advisor.plan(context).actions}
+    assert not kinds & {"disable_startup_entry", "clear_category", "suggest_manual"}
