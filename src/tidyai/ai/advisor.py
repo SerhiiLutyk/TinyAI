@@ -27,13 +27,17 @@ from tidyai.ai.models import Advice, Candidate, RawAdvice, Verdict
 from tidyai.ai.plan import (
     Answer,
     ChatReply,
+    FileAnswer,
+    FileReply,
     Plan,
     PlanContext,
     build_chat_prompt,
+    build_explain_prompt,
     build_plan_payload,
     build_plan_prompt,
     parse_plan,
     rule_answer,
+    rule_explain,
     rule_plan,
 )
 from tidyai.ai.prompt import Prompt, build_prompt, sanitise_candidates, scrub_text
@@ -288,6 +292,36 @@ class AiAdvisor:
             return result
         payload = {"question": question, "context": dict(context), "language": language}
         return Answer(text=rule_answer(payload)["answer"], provider="rules", error=error)
+
+    def explain(
+        self,
+        item: Mapping[str, Any],
+        question: str,
+        *,
+        history: Sequence[tuple[str, str]] = (),
+        language: str = "uk",
+    ) -> FileAnswer:
+        """Explain one file.  The verdict can only be stricter than the rules."""
+        prompt = build_explain_prompt(item, question, history=history, language=language)
+        rule_risk = parse_risk(str(item.get("rule_verdict", ""))) or RiskLevel.KEEP
+
+        def parse(done: Completion) -> FileAnswer:
+            reply = FileReply.model_validate(extract_json(done.text))
+            ai_risk = parse_risk(reply.verdict) or RiskLevel.KEEP
+            return FileAnswer(
+                text=reply.answer,
+                risk=merge_verdict(rule_risk, ai_risk).value,
+                used_ai=True,
+                provider=done.provider,
+            )
+
+        result, error = self._ask(prompt, parse)
+        if result is not None:
+            return result
+        fallback = rule_explain({"language": language, "item": dict(item)})
+        return FileAnswer(
+            text=fallback["answer"], risk=rule_risk.value, provider="rules", error=error
+        )
 
     def _ask(
         self,

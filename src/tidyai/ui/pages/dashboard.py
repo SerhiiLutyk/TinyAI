@@ -24,6 +24,7 @@ from tidyai.system.health import HealthReport, compute_health
 from tidyai.system.models import SystemSnapshot
 from tidyai.system.startup import StartupEntry
 from tidyai.ui.theme import NEUTRAL, RISK_COLORS, SPACE_M, SPACE_S
+from tidyai.ui.widgets.admin import AdminButton
 from tidyai.ui.widgets.cards import (
     Card,
     HeroCard,
@@ -121,6 +122,8 @@ class DashboardPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
         super().__init__("dashboard.title", "dashboard.subtitle", parent=parent)
         self.services = services
+        self.admin = AdminButton(services)
+        self.add_header_action(self.admin)
         self._collector = services.get_collector()
         self._snapshot: SystemSnapshot | None = None
         self._health: HealthReport | None = None

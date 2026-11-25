@@ -105,6 +105,9 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
         }
     ),
     "chat": _object({"answer": _STRING}),
+    "explain": _object(
+        {"answer": _STRING, "verdict": {"type": "string", "enum": ["safe", "review", "keep"]}}
+    ),
 }
 
 

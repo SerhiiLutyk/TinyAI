@@ -175,7 +175,29 @@ class DemoPower:
 def _sparse(path: Path, size: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as stream:
+        _mark_sparse(stream.fileno())
         stream.truncate(size)
+
+
+def _mark_sparse(descriptor: int) -> None:
+    """Demo files report large sizes without occupying any disk space."""
+    if sys.platform != "win32":
+        return
+    import ctypes  # noqa: PLC0415
+    import msvcrt  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    returned = wintypes.DWORD()
+    ctypes.windll.kernel32.DeviceIoControl(
+        wintypes.HANDLE(msvcrt.get_osfhandle(descriptor)),
+        0x900C4,  # FSCTL_SET_SPARSE
+        None,
+        0,
+        None,
+        0,
+        ctypes.byref(returned),
+        None,
+    )
 
 
 def demo_environment(work: Path) -> CleanEnvironment:
@@ -284,7 +306,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     apply_theme(services.config)
     window = MainWindow(services)
     window.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        # Only the throw-away folder created above is removed.
+        shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,9 @@ class Services:
     optimizer: object | None = None
     process_loader: Callable[..., Any] | None = None
     local_server: object | None = None
+    analyzer: object | None = None
+    admin_checker: Callable[[], bool] | None = None
+    elevator: Callable[[], bool] | None = None
 
     @property
     def config(self) -> AppConfig:

@@ -185,6 +185,9 @@ class GeminiProvider(_HttpProvider):
 class OpenAIProvider(_HttpProvider):
     name = "openai"
 
+    def _extra_options(self) -> dict[str, Any]:
+        return {}
+
     def complete(self, prompt: Prompt) -> Completion:
         started = time.perf_counter()
         payload: dict[str, Any] = {
@@ -198,6 +201,7 @@ class OpenAIProvider(_HttpProvider):
         }
         if self._supports_json_mode:
             payload["response_format"] = {"type": "json_object"}
+        payload.update(self._extra_options())
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         data = self._post("/chat/completions", payload, headers)
         text = ""
@@ -217,6 +221,23 @@ class OpenAIProvider(_HttpProvider):
             completion_tokens=_as_int(usage.get("completion_tokens")),
             started=started,
         )
+
+
+class GroqProvider(OpenAIProvider):
+    """Groq's OpenAI-compatible service.
+
+    The free tier limits tokens per minute, so requests are kept small, and the
+    reasoning models are asked for a short chain of thought.
+    """
+
+    name = "groq"
+    candidate_limit = 25
+
+    def _extra_options(self) -> dict[str, Any]:
+        if "gpt-oss" not in self.model:
+            return {}
+        # Reasoning tokens count against the output budget.
+        return {"reasoning_effort": "low", "max_tokens": max(self._max_output_tokens, 4096)}
 
 
 class AnthropicProvider(_HttpProvider):
@@ -309,7 +330,8 @@ def create_provider(
             max_output_tokens=config.max_output_tokens,
             client=client,
         )
-    return OpenAIProvider(
+    compatible = GroqProvider if config.provider == "groq" else OpenAIProvider
+    return compatible(
         model=config.model,
         api_key=api_key or "",
         base_url=base_url,

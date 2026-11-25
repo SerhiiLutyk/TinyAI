@@ -203,3 +203,21 @@ Ollama the rule engine answers, so no GPU or model is ever required. Live runs
 with `gemma3:4b` showed two weaknesses, handled in code: the answer language is
 restated in the system message, and the rule plan is appended to the model's
 optimizer plan.
+
+## D-029 — Elevation is optional and only on request
+
+The original brief asked never to elevate the whole application. The project
+owner asked for a button that unlocks every feature, so TidyAI can restart
+itself elevated through the standard UAC prompt. It never does so on its own,
+refuses while an operation is running, and the safety rules do not change.
+
+## D-030 — The disk analyzer may remove only what user roots allow
+
+An item can go to the Recycle Bin only if the knowledge base does not say
+"keep" and the safety policy accepts its parent as a user root. The AI verdict
+is advisory and can only be stricter than the rules.
+
+## D-031 — Nothing that would bypass the Recycle Bin is moved
+
+Windows permanently deletes items larger than a drive's Recycle Bin limit. The
+limit is read before moving; such items are skipped and reported.

@@ -224,3 +224,9 @@ or write to the registry.
   does not read the `StartupApproved` flags.
 * Restore points depend on System Protection being enabled by the user; TidyAI
   does not enable it.
+
+## Running as administrator
+
+Elevation widens what Windows permits, not what TidyAI proposes: allowlist,
+denylist, confirmation and audit are identical. The trade-off is that a defect
+would have more reach, so elevation is never automatic.

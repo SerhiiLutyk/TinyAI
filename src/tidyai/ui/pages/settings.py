@@ -55,7 +55,7 @@ from tidyai.ui.widgets.page import Page
 from tidyai.ui.widgets.payload_dialog import PayloadPreviewDialog
 from tidyai.ui.widgets.workers import Worker
 
-PROVIDER_ORDER = ("mock", "ollama", "gemini", "openai", "anthropic")
+PROVIDER_ORDER = ("mock", "ollama", "groq", "gemini", "openai", "anthropic")
 THEME_ORDER = ("dark", "light", "system")
 LANGUAGE_ORDER = ("uk", "en")
 

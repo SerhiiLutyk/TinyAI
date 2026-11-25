@@ -43,9 +43,11 @@ from tidyai.cleaner import (
 from tidyai.core.container import Services
 from tidyai.core.events import CleanProgress, ScanProgress
 from tidyai.core.i18n import tr
+from tidyai.core.recyclebin import BIN_DISABLED, TOO_BIG, recycle_block_reason
 from tidyai.core.utils import format_bytes, format_count, open_in_explorer, shorten_path
 from tidyai.safety import RiskLevel
 from tidyai.ui.theme import NEUTRAL, RISK_COLORS, RISK_ICONS, SPACE_M, SPACE_S
+from tidyai.ui.widgets.admin import AdminButton
 from tidyai.ui.widgets.cards import (
     AnimatedNumber,
     Card,
@@ -214,6 +216,7 @@ class CleanerPage(Page):
             scanner,
             allow_permanent=config.safety.permanent_delete,
             require_restore_point=config.safety.require_restore_point,
+            recycle_guard=recycle_block_reason,
         )
 
     def on_shown(self) -> None:
@@ -238,6 +241,8 @@ class CleanerPage(Page):
         self.scan_button.setMinimumHeight(38)
         self.scan_button.setMinimumWidth(150)
         self.scan_button.clicked.connect(self.start_scan)
+        self.admin = AdminButton(self.services)
+        self.add_header_action(self.admin)
         self.add_header_action(self.scan_button)
 
         self.body.addWidget(self._build_plan_card())
@@ -403,6 +408,7 @@ class CleanerPage(Page):
             return
         self._cancel = threading.Event()
         self._set_busy(True)
+        self.cancel_button.setText(tr("cleaner.cancel"))
         self.status_label.setText(tr("cleaner.scanning_note"))
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
@@ -526,6 +532,7 @@ class CleanerPage(Page):
         self._last_permanent = permanent
         self._cancel = threading.Event()
         self._set_busy(True)
+        self.cancel_button.setText(tr("cleaner.cancel_clean"))
         self.status_label.setText(tr("cleaner.cleaning"))
         self.progress.setValue(0)
         categories = sorted(self._selection)
@@ -603,6 +610,8 @@ class CleanerPage(Page):
                 self.selected_caption.setText(tr("cleaner.freed", size=counts["size"]))
         if report.restore_point is not None and not report.restore_point.created:
             self.info("warning", tr("cleaner.restore_point_failed"))
+        if any(error.startswith((TOO_BIG, BIN_DISABLED)) for error in report.errors):
+            self.info("warning", tr("cleaner.recycle_limit"))
         if report.skipped:
             self.info("warning", tr("cleaner.skipped", count=format_count(report.skipped)))
 

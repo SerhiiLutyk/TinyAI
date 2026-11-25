@@ -22,11 +22,12 @@ from tidyai.core import paths
 
 ThemeName = Literal["dark", "light", "system"]
 LanguageCode = Literal["uk", "en"]
-ProviderName = Literal["mock", "ollama", "gemini", "openai", "anthropic"]
+ProviderName = Literal["mock", "ollama", "groq", "gemini", "openai", "anthropic"]
 
 PROVIDER_LABELS: dict[str, str] = {
     "mock": "Mock (offline, rule-based)",
     "ollama": "Ollama (local model on this PC)",
+    "groq": "Groq (fast cloud inference)",
     "gemini": "Google Gemini",
     "openai": "OpenAI-compatible (OpenAI, OpenRouter, Ollama, LM Studio)",
     "anthropic": "Anthropic Claude",
@@ -35,6 +36,7 @@ PROVIDER_LABELS: dict[str, str] = {
 DEFAULT_MODELS: dict[str, str] = {
     "mock": "rules-v1",
     "ollama": "gemma3:4b",
+    "groq": "openai/gpt-oss-120b",
     "gemini": "gemini-flash-latest",
     "openai": "gpt-4o-mini",
     "anthropic": "claude-haiku-5-5",
@@ -42,6 +44,7 @@ DEFAULT_MODELS: dict[str, str] = {
 
 DEFAULT_BASE_URLS: dict[str, str] = {
     "ollama": "http://127.0.0.1:11434",
+    "groq": "https://api.groq.com/openai/v1",
     "gemini": "https://generativelanguage.googleapis.com",
     "openai": "https://api.openai.com/v1",
     "anthropic": "https://api.anthropic.com",

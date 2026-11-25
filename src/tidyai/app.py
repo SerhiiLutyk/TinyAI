@@ -5,6 +5,7 @@ from __future__ import annotations
 import faulthandler
 import os
 import sys
+import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from tidyai.core import paths
 from tidyai.core.config import ConfigStore
 from tidyai.core.container import Services
 from tidyai.core.db import Database
+from tidyai.core.elevation import RESTART_FLAG
 from tidyai.core.i18n import configure, tr
 from tidyai.core.logging import setup_logging
 from tidyai.ui.icons import app_icon, splash_pixmap
@@ -52,6 +54,16 @@ class SingleInstanceGuard:
         if self._held and self._memory.isAttached():
             self._memory.detach()
         self._held = False
+
+
+def acquire_instance(guard: SingleInstanceGuard, *, wait_s: float = 0.0) -> bool:
+    """Take the single-instance lock, optionally waiting for a closing copy."""
+    deadline = time.monotonic() + wait_s
+    while not guard.acquire():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+    return True
 
 
 def install_crash_handler(log_directory: Path | None = None) -> None:
@@ -112,7 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     app = create_application(argv)
 
     guard = SingleInstanceGuard()
-    if not is_testing() and not guard.acquire():
+    restarting = RESTART_FLAG in (sys.argv if argv is None else argv)
+    if not is_testing() and not acquire_instance(guard, wait_s=15.0 if restarting else 0.0):
         QMessageBox.information(
             None,
             "TidyAI",

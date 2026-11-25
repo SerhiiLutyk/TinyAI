@@ -72,6 +72,22 @@ class ChatReply(BaseModel):
     answer: str = Field(min_length=1, max_length=4000)
 
 
+class FileReply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answer: str = Field(min_length=1, max_length=4000)
+    verdict: str = Field(default="keep", max_length=16)
+
+
+@dataclass(frozen=True)
+class FileAnswer:
+    text: str
+    risk: str = "keep"
+    used_ai: bool = False
+    provider: str = "mock"
+    error: str = ""
+
+
 @dataclass(frozen=True)
 class Plan:
     actions: tuple[ActionRequest, ...] = ()
@@ -162,6 +178,37 @@ def build_chat_prompt(
         "context": dict(context),
     }
     return _prompt("chat_v1", payload)
+
+
+def build_explain_prompt(
+    item: Mapping[str, Any],
+    question: str,
+    *,
+    history: Sequence[tuple[str, str]] = (),
+    language: str = "uk",
+    username: str | None = None,
+) -> Prompt:
+    """A question about one file or folder, with a short conversation history."""
+    name = current_username() if username is None else username
+    cleaned = {
+        key: scrub_text(value, name, limit=400) if isinstance(value, str) else value
+        for key, value in item.items()
+    }
+    cleaned["parents"] = [scrub_text(str(part), name, limit=80) for part in item.get("parents", [])]
+    payload = {
+        "task": "explain",
+        "language": language,
+        "item": cleaned,
+        "history": [
+            {
+                "question": scrub_text(asked, name, limit=300),
+                "answer": scrub_text(answered, name, limit=500),
+            }
+            for asked, answered in list(history)[-2:]
+        ],
+        "question": scrub_text(question, name, limit=600),
+    }
+    return _prompt("explain_v1", payload)
 
 
 # -- parsing ------------------------------------------------------------
@@ -394,3 +441,22 @@ def rule_answer(payload: Mapping[str, Any]) -> dict[str, str]:
             )
         )
     return {"answer": "\n".join(lines)}
+
+
+def rule_explain(payload: Mapping[str, Any]) -> dict[str, str]:
+    """Offline answer about a file, straight from the local knowledge base."""
+    language = str(payload.get("language", "uk"))
+    item = payload.get("item")
+    item = item if isinstance(item, dict) else {}
+    verdict = str(item.get("rule_verdict", "keep"))
+    advice = {
+        "safe": _text(language, "Висновок: можна видалити.", "Verdict: safe to delete."),
+        "review": _text(
+            language,
+            "Висновок: вирішуйте після перегляду вмісту.",
+            "Verdict: look at it before deciding.",
+        ),
+        "keep": _text(language, "Висновок: краще не видаляти.", "Verdict: better keep it."),
+    }.get(verdict, "")
+    note = str(item.get("rule_note", "")).strip()
+    return {"answer": f"{note}\n{advice}".strip(), "verdict": verdict}

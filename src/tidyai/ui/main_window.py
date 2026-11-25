@@ -9,6 +9,7 @@ from tidyai.core.container import Services
 from tidyai.core.i18n import tr
 from tidyai.ui.icons import app_icon
 from tidyai.ui.pages.about import AboutPage
+from tidyai.ui.pages.analyzer import AnalyzerPage
 from tidyai.ui.pages.assistant import AssistantPage
 from tidyai.ui.pages.cleaner import CleanerPage
 from tidyai.ui.pages.dashboard import DashboardPage
@@ -31,6 +32,7 @@ class MainWindow(FluentWindow):
 
         self.dashboard_page = DashboardPage(services)
         self.cleaner_page = CleanerPage(services)
+        self.analyzer_page = AnalyzerPage(services)
         self.optimizer_page = OptimizerPage(services)
         self.assistant_page = AssistantPage(services)
         self.history_page = HistoryPage(services)
@@ -39,6 +41,7 @@ class MainWindow(FluentWindow):
 
         self.addSubInterface(self.dashboard_page, FluentIcon.HOME, tr("nav.dashboard"))
         self.addSubInterface(self.cleaner_page, FluentIcon.BROOM, tr("nav.cleaner"))
+        self.addSubInterface(self.analyzer_page, FluentIcon.PIE_SINGLE, tr("nav.analyzer"))
         self.addSubInterface(self.optimizer_page, FluentIcon.SPEED_HIGH, tr("nav.optimizer"))
         self.addSubInterface(self.assistant_page, FluentIcon.ROBOT, tr("nav.assistant"))
         self.addSubInterface(self.history_page, FluentIcon.HISTORY, tr("nav.history"))
@@ -66,6 +69,7 @@ class MainWindow(FluentWindow):
         self._pages = {
             "dashboard": self.dashboard_page,
             "cleaner": self.cleaner_page,
+            "analyzer": self.analyzer_page,
             "optimizer": self.optimizer_page,
             "assistant": self.assistant_page,
             "history": self.history_page,
@@ -113,6 +117,10 @@ class MainWindow(FluentWindow):
 
     def page(self, name: str) -> object:
         return self._pages.get(name)
+
+    def is_busy(self) -> bool:
+        """True while any page is scanning or changing something."""
+        return any(getattr(page, "_busy", False) for page in self._pages.values())
 
     def retranslate(self) -> None:
         for name, page in self._pages.items():

@@ -18,6 +18,7 @@ from tidyai.ai.base import (
 from tidyai.ai.http_provider import (
     AnthropicProvider,
     GeminiProvider,
+    GroqProvider,
     OpenAIProvider,
     create_provider,
     resolve_provider,
@@ -56,6 +57,7 @@ __all__ = [
     "Candidate",
     "Completion",
     "GeminiProvider",
+    "GroqProvider",
     "LocalStatus",
     "MockProvider",
     "ModelChoice",

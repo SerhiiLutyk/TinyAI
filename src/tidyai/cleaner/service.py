@@ -42,6 +42,7 @@ class CleanerService:
         allow_permanent: bool = False,
         require_restore_point: bool = True,
         restore_point_factory: RestorePointFactory | None = None,
+        recycle_guard: Callable[[Path, int], str | None] | None = None,
     ) -> None:
         self.db = db
         self.scanner = scanner or CleanerScanner()
@@ -50,6 +51,8 @@ class CleanerService:
         self.require_restore_point = require_restore_point
         self._restore_point_factory = restore_point_factory or _default_restore_point
         self._restore_result: RestorePointResult | None = None
+        # Refuses items that Windows would delete permanently instead.
+        self._recycle_guard = recycle_guard
 
     # ------------------------------------------------------------------
     def scan(
@@ -138,6 +141,8 @@ class CleanerService:
                 break
             self._emit(progress, index, total, str(item.path), freed)
             reason = self._revalidate(item)
+            if reason is None and not permanent and self._recycle_guard is not None:
+                reason = self._recycle_guard(item.path, item.size_bytes)
             if reason is not None:
                 skipped += 1
                 self._audit("clean", "blocked", item.path, "blocked", reason)

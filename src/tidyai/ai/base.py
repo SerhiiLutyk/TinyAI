@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from tidyai.ai.models import Candidate
-from tidyai.ai.plan import rule_answer, rule_plan
+from tidyai.ai.plan import rule_answer, rule_explain, rule_plan
 from tidyai.ai.prompt import Prompt
 from tidyai.safety import RiskLevel
 
@@ -153,6 +153,8 @@ class MockProvider:
         language = str(payload.get("language", "uk"))
         if payload.get("task") == "optimize":
             return self._reply(prompt, rule_plan(payload))
+        if payload.get("task") == "explain":
+            return self._reply(prompt, rule_explain(payload))
         if payload.get("task") == "chat":
             return self._reply(prompt, rule_answer(payload))
         verdicts = []

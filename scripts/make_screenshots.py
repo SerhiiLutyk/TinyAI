@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -28,11 +29,15 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=ROOT / "docs" / "screenshots")
     options = parser.parse_args()
 
-    work = Path(tempfile.mkdtemp(prefix="tidyai-demo-"))
+    # Neither %TEMP% nor Documents: the analyzer would rightly call demo files
+    # temporary or personal.  The folder is removed when the script ends.
+    public = Path(os.environ.get("PUBLIC") or tempfile.gettempdir())
+    work = Path(tempfile.mkdtemp(prefix="tidyai-demo-", dir=public))
     os.environ["TIDYAI_DATA_DIR"] = str(work / "appdata")
     os.environ["TIDYAI_OFFLINE"] = "1"
     os.environ["TIDYAI_TESTING"] = "1"
 
+    from loguru import logger  # noqa: PLC0415
     from PySide6.QtCore import QThreadPool  # noqa: PLC0415
     from PySide6.QtWidgets import QScrollArea  # noqa: PLC0415
     from seed_demo_data import build_demo_services  # noqa: PLC0415
@@ -89,6 +94,16 @@ def main() -> int:
     settle()
     grab("cleaner_review")
 
+    window.show_page("analyzer")
+    analyzer = window.analyzer_page
+    analyzer.set_target(str(work / "DemoDrive"))
+    analyzer.start_scan()
+    settle(lambda: analyzer.scan is not None and not analyzer._busy)
+    analyzer.select(analyzer.scan.largest[0])
+    analyzer.ask(tr("analyzer.q_delete"))
+    settle(lambda: not analyzer._asking)
+    grab("analyzer")
+
     window.show_page("optimizer")
     optimizer = window.optimizer_page
     optimizer.set_mode("performance")
@@ -112,6 +127,8 @@ def main() -> int:
         settle()
         grab(name)
     window.close()
+    logger.remove()
+    shutil.rmtree(work, ignore_errors=True)
     return 0
 
 

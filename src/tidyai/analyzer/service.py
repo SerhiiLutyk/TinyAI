@@ -1,0 +1,114 @@
+"""Facts about a chosen item and the only way the analyzer may remove it."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from send2trash import send2trash
+
+from tidyai.analyzer.knowledge import FileInfo, describe
+from tidyai.analyzer.scan import DiskNode
+from tidyai.core.db import Database
+from tidyai.core.recyclebin import recycle_block_reason
+from tidyai.safety import RiskLevel, SafetyPolicy
+
+_PARENTS_SHARED = 3
+
+
+@dataclass(frozen=True)
+class DeleteCheck:
+    allowed: bool
+    reason: str = ""
+
+
+class AnalyzerService:
+    def __init__(
+        self,
+        db: Database,
+        *,
+        policy_factory: Callable[[], SafetyPolicy] = SafetyPolicy,
+        trash: Callable[[str], None] | None = None,
+        recycle_guard: Callable[[Path, int], str | None] = recycle_block_reason,
+    ) -> None:
+        self.db = db
+        self._policy_factory = policy_factory
+        self._trash = trash
+        self._recycle_guard = recycle_guard
+
+    # ------------------------------------------------------------------
+    def info(self, node: DiskNode) -> FileInfo:
+        return describe(node.path, is_dir=node.is_dir)
+
+    def facts(self, node: DiskNode, language: str) -> dict[str, Any]:
+        """What the assistant is told: names and sizes, never file contents."""
+        info = self.info(node)
+        age = None
+        if node.modified:
+            age = max(0, int((time.time() - node.modified) / 86400))
+        parents = list(node.path.parent.parts[1:])[-_PARENTS_SHARED:]
+        # The Windows account name is the folder right below "Users".
+        full = node.path.parent.parts
+        for index, part in enumerate(full[:-1]):
+            if part.lower() == "users":
+                account = full[index + 1]
+                parents = ["<USER>" if item == account else item for item in parents]
+        return {
+            "name": node.name,
+            "parents": parents,
+            "is_folder": node.is_dir,
+            "extension": node.extension,
+            "size_mb": round(node.size / 1024**2, 1),
+            "files": node.files,
+            "last_modified_days": age,
+            "rule_verdict": info.risk.value,
+            "rule_note": info.text(language),
+        }
+
+    # ------------------------------------------------------------------
+    def check_delete(self, node: DiskNode) -> DeleteCheck:
+        """May this item go to the Recycle Bin?  Deterministic and final."""
+        if self.info(node).risk is RiskLevel.KEEP:
+            return DeleteCheck(False, "rule_keep")
+        policy = self._policy_factory()
+        root = policy.add_user_root(node.path.parent)
+        if not root.accepted:
+            return DeleteCheck(False, root.reason)
+        verdict = policy.check_delete(node.path, require_exists=True)
+        if not verdict.allowed:
+            return DeleteCheck(False, verdict.reason)
+        if node.is_dir:
+            tree = policy.check_tree(node.path)
+            if not tree.allowed:
+                return DeleteCheck(
+                    False, tree.rejected[0][1] if tree.rejected else "too_many_entries"
+                )
+        blocked = self._recycle_guard(node.path, node.size)
+        if blocked is not None:
+            return DeleteCheck(False, blocked)
+        return DeleteCheck(True)
+
+    def recycle(self, node: DiskNode) -> DeleteCheck:
+        """Re-check, move to the Recycle Bin and audit.  Never permanent."""
+        check = self.check_delete(node)
+        target = str(node.path)
+        if not check.allowed:
+            self.db.add_audit("analyzer", "send2trash", target, "blocked", detail=check.reason)
+            return check
+        try:
+            (self._trash or send2trash)(target)
+        except Exception as exc:
+            self.db.add_audit("analyzer", "send2trash", target, "failed", detail=str(exc)[:300])
+            return DeleteCheck(False, "in_use")
+        self.db.add_action(
+            "cleanup",
+            target,
+            payload={"category": "analyzer", "size_bytes": node.size},
+            undo={"original_path": target, "recycle_bin": True},
+            undoable=False,
+        )
+        self.db.add_audit("analyzer", "send2trash", target, "ok", detail=f"{node.size} bytes")
+        return check
