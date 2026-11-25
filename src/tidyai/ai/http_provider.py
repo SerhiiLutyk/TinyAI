@@ -25,6 +25,7 @@ from tidyai.ai.base import (
     ProviderError,
     ProviderUnavailableError,
 )
+from tidyai.ai.local import OllamaProvider
 from tidyai.ai.prompt import Prompt
 from tidyai.core.config import DEFAULT_BASE_URLS, LLMConfig
 
@@ -273,9 +274,17 @@ def create_provider(
     cleanup, it only means the rule engine's verdicts are final.
     """
     base_url = config.base_url or DEFAULT_BASE_URLS.get(config.provider, "")
-    local = config.provider == "openai" and is_local_url(base_url)
+    local = config.provider in ("openai", "ollama") and is_local_url(base_url)
     if config.provider == "mock" or (config.offline_mode and not local):
         return MockProvider()
+    if config.provider == "ollama":
+        return OllamaProvider(
+            model=config.model,
+            base_url=base_url,
+            timeout_s=config.timeout_s,
+            temperature=config.temperature,
+            client=client,
+        )
     if not api_key and not local:
         raise ProviderUnavailableError(f"no API key stored for provider '{config.provider}'")
     if not base_url:

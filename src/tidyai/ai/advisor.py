@@ -147,7 +147,14 @@ class AiAdvisor:
     # ------------------------------------------------------------------
     @property
     def offline(self) -> bool:
-        return self.provider.name == "mock"
+        """True when a request never leaves this machine."""
+        return self.provider.name == "mock" or bool(getattr(self.provider, "local", False))
+
+    def _review_privacy(self) -> PrivacyConfig:
+        limit = getattr(self.provider, "candidate_limit", None)
+        if limit is None or limit >= self.privacy.max_candidates:
+            return self.privacy
+        return self.privacy.model_copy(update={"max_candidates": limit})
 
     def analyze(
         self,
@@ -162,7 +169,7 @@ class AiAdvisor:
         if not candidates:
             return Advice.rules_only(rule_risks, provider=self.provider.name)
 
-        sanitised = sanitise_candidates(candidates, self.privacy)
+        sanitised = sanitise_candidates(candidates, self._review_privacy())
         if not sanitised:
             return Advice.rules_only(
                 rule_risks,
@@ -231,7 +238,7 @@ class AiAdvisor:
         would leave the machine.  The payload is deterministic, therefore the
         prompt rendered here is byte-identical to the one actually sent.
         """
-        sanitised = sanitise_candidates(candidates, self.privacy)
+        sanitised = sanitise_candidates(candidates, self._review_privacy())
         if not sanitised:
             return None
         return build_prompt(

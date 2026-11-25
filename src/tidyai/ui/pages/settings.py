@@ -50,11 +50,12 @@ from tidyai.core.i18n import configure, tr
 from tidyai.safety import RiskLevel, SafetyPolicy
 from tidyai.ui.theme import ACCENT_PRESETS, SPACE_M, SPACE_S, apply_theme
 from tidyai.ui.widgets.cards import Card, Label, translated
+from tidyai.ui.widgets.local_model import LocalModelCard
 from tidyai.ui.widgets.page import Page
 from tidyai.ui.widgets.payload_dialog import PayloadPreviewDialog
 from tidyai.ui.widgets.workers import Worker
 
-PROVIDER_ORDER = ("mock", "gemini", "openai", "anthropic")
+PROVIDER_ORDER = ("mock", "ollama", "gemini", "openai", "anthropic")
 THEME_ORDER = ("dark", "light", "system")
 LANGUAGE_ORDER = ("uk", "en")
 
@@ -162,7 +163,11 @@ class SettingsPage(Page):
             self.provider_combo.addItem(PROVIDER_LABELS[name], userData=name)
         self.provider_combo.setMinimumWidth(300)
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
-        self._row(column, "settings.provider", self.provider_combo, "settings.provider_mock_hint")
+        self._row(column, "settings.provider", self.provider_combo, "settings.provider_hint")
+
+        self.local_card = LocalModelCard(self.services)
+        self.local_card.model_chosen.connect(self._use_local_model)
+        column.addWidget(self.local_card)
 
         self.model_edit = LineEdit()
         self.model_edit.setMinimumWidth(300)
@@ -425,15 +430,28 @@ class SettingsPage(Page):
         provider = self.config.llm.provider
         if provider == "mock":
             self.key_status.setText(tr("settings.provider_mock_hint"))
+        elif provider == "ollama":
+            self.key_status.setText(tr("local.no_key"))
         elif self.services.store.has_api_key(provider):
             self.key_status.setText(tr("settings.saved_key_hint", provider=provider))
         else:
             self.key_status.setText(tr("settings.no_key_hint", provider=provider))
 
     def _update_provider_enabled(self) -> None:
-        mock = self.config.llm.provider == "mock"
-        for widget in (self.model_edit, self.base_url_edit, self.key_edit, self.save_key_button):
-            widget.setEnabled(not mock)
+        provider = self.config.llm.provider
+        for widget in (self.model_edit, self.base_url_edit):
+            widget.setEnabled(provider != "mock")
+        for widget in (self.key_edit, self.save_key_button):
+            widget.setEnabled(provider not in ("mock", "ollama"))
+        self.local_card.setVisible(provider == "ollama")
+
+    def _use_local_model(self, model: str) -> None:
+        self.model_edit.setText(model)
+        self._persist()
+
+    def on_shown(self) -> None:
+        if self.config.llm.provider == "ollama":
+            self.local_card.refresh()
 
     # -- persistence ----------------------------------------------------
     def _persist(self) -> None:
@@ -481,7 +499,7 @@ class SettingsPage(Page):
         llm.provider = provider  # type: ignore[assignment]
         llm.model = DEFAULT_MODELS.get(provider, llm.model)
         llm.base_url = DEFAULT_BASE_URLS.get(provider, "")
-        llm.offline_mode = provider == "mock"
+        llm.offline_mode = provider in ("mock", "ollama")
         self.model_edit.setText(llm.model)
         self.base_url_edit.setText(llm.base_url)
         self._loading = True
@@ -493,6 +511,8 @@ class SettingsPage(Page):
         self._refresh_key_status()
         self.services.save()
         self._flash_saved()
+        if provider == "ollama":
+            self.local_card.refresh()
 
     def _on_offline_changed(self) -> None:
         if self._loading:
@@ -529,7 +549,7 @@ class SettingsPage(Page):
 
     def save_key(self) -> None:
         provider = self.config.llm.provider
-        if provider == "mock":
+        if provider in ("mock", "ollama"):
             return
         key = self.key_edit.text().strip()
         if not key:
@@ -693,6 +713,7 @@ class SettingsPage(Page):
     def retranslate(self) -> None:
         super().retranslate()
         self._translate_switches()
+        self.local_card.retranslate()
         self.key_edit.setPlaceholderText(tr("settings.key_placeholder"))
         self.save_key_button.setText(tr("settings.save_key"))
         self.test_button.setText(tr("settings.test_connection"))

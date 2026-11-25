@@ -192,3 +192,11 @@ seconds; links still take the full check.
 Widgets declare roles, so theme, accent and language switch live. Mica is off:
 a designed flat background reads better behind the cards. The default accent is
 blue (`#3B82F6`).
+
+## D-028 — The local model is Ollama, optional and sized to the hardware
+
+Bundling model weights and an inference runtime would add gigabytes to the
+executable and tie it to particular hardware. Ollama runs on a GPU or on the
+processor, so TidyAI only talks to `127.0.0.1`, constrains answers with a JSON
+schema, sends at most 25 candidates and recommends a model that fits. Without
+Ollama the rule engine answers, so no GPU or model is ever required.

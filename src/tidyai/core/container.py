@@ -36,6 +36,7 @@ class Services:
     advisor: object | None = None
     optimizer: object | None = None
     process_loader: Callable[..., Any] | None = None
+    local_server: object | None = None
 
     @property
     def config(self) -> AppConfig:

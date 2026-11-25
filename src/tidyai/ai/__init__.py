@@ -22,6 +22,13 @@ from tidyai.ai.http_provider import (
     create_provider,
     resolve_provider,
 )
+from tidyai.ai.local import (
+    LocalStatus,
+    ModelChoice,
+    OllamaProvider,
+    OllamaServer,
+    recommend_model,
+)
 from tidyai.ai.models import Advice, Candidate, RawAdvice, RawVerdict, Verdict
 from tidyai.ai.plan import (
     Answer,
@@ -49,7 +56,11 @@ __all__ = [
     "Candidate",
     "Completion",
     "GeminiProvider",
+    "LocalStatus",
     "MockProvider",
+    "ModelChoice",
+    "OllamaProvider",
+    "OllamaServer",
     "OpenAIProvider",
     "OptimizeMode",
     "Plan",
@@ -67,6 +78,7 @@ __all__ = [
     "create_provider",
     "extract_json",
     "parse_advice",
+    "recommend_model",
     "resolve_provider",
     "sanitise_candidates",
     "scrub_text",
