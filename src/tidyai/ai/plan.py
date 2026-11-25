@@ -191,7 +191,10 @@ def build_explain_prompt(
     """A question about one file or folder, with a short conversation history."""
     name = current_username() if username is None else username
     cleaned = {
-        key: scrub_text(value, name, limit=400) if isinstance(value, str) else value
+        # "rule_note" is TidyAI's own text; scrubbing would mangle commands in it.
+        key: scrub_text(value, name, limit=400)
+        if isinstance(value, str) and key != "rule_note"
+        else value
         for key, value in item.items()
     }
     cleaned["parents"] = [scrub_text(str(part), name, limit=80) for part in item.get("parents", [])]

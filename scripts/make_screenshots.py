@@ -103,6 +103,11 @@ def main() -> int:
     analyzer.ask(tr("analyzer.q_delete"))
     settle(lambda: not analyzer._asking)
     grab("analyzer")
+    window.resize(1900, 1040)
+    settle()
+    grab("analyzer_wide")
+    window.resize(1280, 880)
+    settle()
 
     window.show_page("optimizer")
     optimizer = window.optimizer_page

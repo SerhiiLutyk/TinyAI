@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import shutil
 import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
 import psutil
-from PySide6.QtCore import Qt, QThreadPool, QTimer
+from PySide6.QtCore import QSize, Qt, QThreadPool, QTimer
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QScrollArea,
     QStackedWidget,
     QTreeWidgetItem,
@@ -27,8 +30,10 @@ from qfluentwidgets import (
     LineEdit,
     MessageBox,
     PrimaryPushButton,
+    PrimaryToolButton,
     PushButton,
     SegmentedWidget,
+    TransparentToolButton,
     TreeWidget,
 )
 
@@ -37,18 +42,41 @@ from tidyai.analyzer import AnalyzerService, DeleteCheck, DiskNode, DiskScan
 from tidyai.analyzer.scan import AnalyzeProgress, remove_node, scan_tree
 from tidyai.core.container import Services
 from tidyai.core.i18n import tr
-from tidyai.core.utils import format_bytes, format_count, open_in_explorer
-from tidyai.ui.theme import SPACE_M, SPACE_S
+from tidyai.core.utils import format_bytes, format_count, open_in_explorer, shorten_path
+from tidyai.ui.theme import RISK_COLORS, SPACE_M, SPACE_S
 from tidyai.ui.widgets.admin import AdminButton
-from tidyai.ui.widgets.cards import Card, Label, RiskBadge, clear_layout, translated
+from tidyai.ui.widgets.cards import (
+    Card,
+    HeroCard,
+    Label,
+    RiskBadge,
+    clear_layout,
+    translated,
+)
+from tidyai.ui.widgets.charts import MiniBar
+from tidyai.ui.widgets.disk_list import (
+    COLOR_ROLE,
+    FRACTION_ROLE,
+    Breadcrumbs,
+    ShareDelegate,
+    kind_icon,
+)
 from tidyai.ui.widgets.page import Page
 from tidyai.ui.widgets.payload_dialog import confirm_payload
-from tidyai.ui.widgets.treemap import TreemapWidget
+from tidyai.ui.widgets.treemap import (
+    OTHER_COLOR,
+    TreemapWidget,
+    branch_color,
+    type_color,
+)
 from tidyai.ui.widgets.workers import ProgressWorker, Worker
 
 TABS = ("folder", "largest", "types")
 QUICK = ("analyzer.q_what", "analyzer.q_delete", "analyzer.q_free")
 LIST_LIMIT = 300
+#: Page width from which the list and the map sit side by side.
+WIDE_PAGE = 1380
+MIN_PAGE = 640
 
 
 def default_targets() -> list[str]:
@@ -78,20 +106,36 @@ class AnalyzerPage(Page):
         self._cancel = threading.Event()
         self._histories: dict[str, list[tuple[str, str]]] = {}
         self._build_ui()
+        # Without this the side-by-side layout would stop the window shrinking
+        # far enough to switch back to the stacked one.
+        self.setMinimumWidth(MIN_PAGE)
         self._show_item(None)
 
     # -- UI -----------------------------------------------------------------
     def _build_ui(self) -> None:
         self.admin = AdminButton(self.services)
         self.add_header_action(self.admin)
+        self.body.setSpacing(SPACE_M)
+        self.body.addWidget(self._build_toolbar())
+
+        columns = QHBoxLayout()
+        columns.setSpacing(SPACE_M)
+        columns.addWidget(self._build_browser(), 1)
+        columns.addWidget(self._build_inspector(), 0)
+        self.body.addLayout(columns, 1)
+
+    def _build_toolbar(self) -> Card:
+        """Where to look, and how full that drive is."""
+        card = HeroCard(padding=14)
         toolbar = QHBoxLayout()
         toolbar.setSpacing(SPACE_S)
         self.target = ComboBox()
-        self.target.setMinimumWidth(200)
-        self.target.setMaximumWidth(420)
+        self.target.setMinimumWidth(150)
+        self.target.setMaximumWidth(300)
         for path in default_targets():
             self.target.addItem(path, userData=path)
-        toolbar.addWidget(self.target, 1)
+        self.target.currentIndexChanged.connect(lambda _: self._show_capacity())
+        toolbar.addWidget(self.target)
         self.browse_button = translated(PushButton(FluentIcon.FOLDER, ""), "analyzer.choose")
         self.browse_button.clicked.connect(self.choose_folder)
         toolbar.addWidget(self.browse_button)
@@ -102,39 +146,78 @@ class AnalyzerPage(Page):
         self.cancel_button.setVisible(False)
         self.cancel_button.clicked.connect(self._cancel_scan)
         toolbar.addWidget(self.cancel_button)
-        toolbar.addStretch(1)
-        self.body.addLayout(toolbar)
-        self.body.setSpacing(SPACE_S + 2)
+        toolbar.addSpacing(SPACE_M)
 
-        self.status_label = Label("analyzer.start_hint", "muted", wrap=True)
-        self.status_label.setProperty("i18n", None)
-        self.body.addWidget(self.status_label)
+        capacity = QVBoxLayout()
+        capacity.setSpacing(5)
+        self.capacity_label = Label(role="strong")
+        self.capacity_bar = MiniBar(height=8)
+        capacity.addWidget(self.capacity_label)
+        capacity.addWidget(self.capacity_bar)
+        toolbar.addLayout(capacity, 1)
+        card.content.addLayout(toolbar)
+        self.status_label = Label(role="caption", text=tr("analyzer.start_hint"), wrap=True)
+        card.content.addWidget(self.status_label)
         self.progress = IndeterminateProgressBar(start=False)
         self.progress.setVisible(False)
-        self.body.addWidget(self.progress)
+        card.content.addWidget(self.progress)
+        self._show_capacity()
+        return card
 
-        columns = QHBoxLayout()
-        columns.setSpacing(SPACE_M)
-        columns.addLayout(self._build_browser(), 3)
-        columns.addWidget(self._build_inspector(), 0)
-        self.body.addLayout(columns, 1)
+    def _show_capacity(self) -> None:
+        path = self.target.currentData()
+        try:
+            usage = shutil.disk_usage(str(path)) if path else None
+        except OSError:
+            usage = None
+        if usage is None or not usage.total:
+            self.capacity_label.setText("")
+            self.capacity_bar.setVisible(False)
+            return
+        used = (usage.total - usage.free) / usage.total
+        self.capacity_label.setText(
+            tr(
+                "analyzer.capacity",
+                drive=Path(str(path)).anchor,
+                used=format_bytes(usage.total - usage.free),
+                total=format_bytes(usage.total),
+                free=format_bytes(usage.free),
+            )
+        )
+        fill = None
+        if used > 0.9:
+            fill = RISK_COLORS["keep"]
+        elif used > 0.8:
+            fill = RISK_COLORS["review"]
+        self.capacity_bar.setVisible(True)
+        self.capacity_bar.set_fraction(used, fill)
 
-    def _build_browser(self) -> QVBoxLayout:
-        column = QVBoxLayout()
-        column.setSpacing(SPACE_S)
+    def _build_browser(self) -> QWidget:
+        holder = QWidget()
+        holder.setObjectName("transparent")
+        # Wide windows: list on the left, map on the right.  Narrow: stacked.
+        self.browser = QBoxLayout(QBoxLayout.Direction.TopToBottom, holder)
+        self.browser.setContentsMargins(0, 0, 0, 0)
+        self.browser.setSpacing(SPACE_M)
+
+        map_card = Card(padding=12)
         path_row = QHBoxLayout()
-        self.up_button = translated(PushButton(FluentIcon.UP, ""), "analyzer.up")
+        self.up_button = TransparentToolButton(FluentIcon.UP)
+        self.up_button.setToolTip(tr("analyzer.up"))
         self.up_button.setEnabled(False)
         self.up_button.clicked.connect(self.go_up)
         path_row.addWidget(self.up_button)
-        self.path_label = Label(role="strong", wrap=True)
-        path_row.addWidget(self.path_label, 1)
-        column.addLayout(path_row)
+        self.crumbs = Breadcrumbs()
+        self.crumbs.chosen.connect(self._open_later)
+        path_row.addWidget(self.crumbs, 1)
+        map_card.content.addLayout(path_row)
         self.treemap = TreemapWidget()
+        self.treemap.setMinimumHeight(120)
         self.treemap.selected.connect(self.select)
         self.treemap.opened.connect(self.open_folder)
-        self.treemap.setMinimumHeight(130)
-        column.addWidget(self.treemap, 2)
+        map_card.content.addWidget(self.treemap, 1)
+
+        list_card = Card(padding=12)
         self.tabs = SegmentedWidget()
         for name in TABS:
             self.tabs.addItem(
@@ -143,43 +226,80 @@ class AnalyzerPage(Page):
                 onClick=lambda _=False, value=name: self.show_tab(value),
             )
         self.tabs.setCurrentItem(self.tab)
-        column.addWidget(self.tabs)
+        tab_row = QHBoxLayout()
+        tab_row.addWidget(self.tabs)
+        tab_row.addStretch(1)
+        list_card.content.addLayout(tab_row)
         self.stack = QStackedWidget()
+        self.stack.setMinimumHeight(90)
         self.tables: dict[str, TreeWidget] = {}
         for name in TABS:
             table = TreeWidget()
             table.setRootIsDecorated(False)
             table.setColumnCount(3)
+            table.setIconSize(QSize(20, 20))
+            table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+            table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             view = table.header()
             view.setStretchLastSection(False)
+            view.setMinimumSectionSize(60)
             view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
             view.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
             view.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-            table.setColumnWidth(1, 90)
-            table.setColumnWidth(2, 104)
+            table.setColumnWidth(1, 92)
+            table.setColumnWidth(2, 130)
+            if name != "types":
+                table.setItemDelegateForColumn(2, ShareDelegate(table))
             table.itemSelectionChanged.connect(lambda value=name: self._on_row(value))
             table.itemDoubleClicked.connect(lambda row, _column: self._on_double(row))
             self.tables[name] = table
             self.stack.addWidget(table)
-        self.stack.setMinimumHeight(110)
-        column.addWidget(self.stack, 3)
+        list_card.content.addWidget(self.stack, 1)
+        self.browser.addWidget(map_card, 3)
+        self.browser.addWidget(list_card, 2)
         self._set_headers()
-        return column
+        return holder
+
+    def resizeEvent(self, event: object) -> None:
+        super().resizeEvent(event)  # type: ignore[arg-type]
+        wide = self.width() >= WIDE_PAGE
+        # RightToLeft puts the first widget (the map) on the right.
+        self.browser.setDirection(
+            QBoxLayout.Direction.RightToLeft if wide else QBoxLayout.Direction.TopToBottom
+        )
+        self.inspector.setFixedWidth(390 if wide else 330)
 
     def _build_inspector(self) -> Card:
-        card = Card(padding=16)
-        card.setFixedWidth(370)
+        card = Card(padding=18)
+        self.inspector = card
+        card.setFixedWidth(330)
+        head = QHBoxLayout()
+        head.setSpacing(12)
+        self.item_icon = QLabel()
+        self.item_icon.setFixedSize(40, 40)
+        self.item_icon.setScaledContents(True)
+        head.addWidget(self.item_icon, 0, Qt.AlignmentFlag.AlignTop)
+        titles = QVBoxLayout()
+        titles.setSpacing(1)
         self.name_label = Label(role="heading", wrap=True)
-        card.content.addWidget(self.name_label)
+        self.size_label = Label(role="metric")
+        titles.addWidget(self.name_label)
+        titles.addWidget(self.size_label)
+        head.addLayout(titles, 1)
+        card.content.addLayout(head)
         self.meta_label = Label(role="caption", wrap=True)
+        self.meta_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         card.content.addWidget(self.meta_label)
+
+        self.verdict_box = Card(padding=12, name="inset")
         badge_row = QHBoxLayout()
         self.badge = RiskBadge("review")
         badge_row.addWidget(self.badge)
         badge_row.addStretch(1)
-        card.content.addLayout(badge_row)
+        self.verdict_box.content.addLayout(badge_row)
         self.note_label = Label(role="muted", wrap=True)
-        card.content.addWidget(self.note_label)
+        self.verdict_box.content.addWidget(self.note_label)
+        card.content.addWidget(self.verdict_box)
         buttons = QHBoxLayout()
         buttons.setSpacing(SPACE_S)
         self.explorer_button = translated(
@@ -214,9 +334,9 @@ class AnalyzerPage(Page):
 
         self.chips: list[PushButton] = []
         chip_column = QVBoxLayout()
-        chip_column.setSpacing(4)
+        chip_column.setSpacing(5)
         for key in QUICK:
-            chip = translated(PushButton(), key)
+            chip = translated(PushButton(FluentIcon.CHAT, ""), key)
             chip.setMinimumHeight(30)
             chip.clicked.connect(lambda _=False, value=key: self.ask(tr(value)))
             chip_column.addWidget(chip)
@@ -225,10 +345,12 @@ class AnalyzerPage(Page):
         row = QHBoxLayout()
         self.input = LineEdit()
         self.input.setMaxLength(500)
+        self.input.setMinimumHeight(36)
         self.input.setPlaceholderText(tr("analyzer.ask_placeholder"))
         self.input.returnPressed.connect(lambda: self.ask(self.input.text()))
         self.input.textChanged.connect(lambda _: self._update_buttons())
-        self.send_button = PrimaryPushButton(FluentIcon.SEND, "")
+        self.send_button = PrimaryToolButton(FluentIcon.SEND)
+        self.send_button.setFixedSize(40, 36)
         self.send_button.setToolTip(tr("assistant.send"))
         self.send_button.clicked.connect(lambda: self.ask(self.input.text()))
         row.addWidget(self.input, 1)
@@ -241,6 +363,10 @@ class AnalyzerPage(Page):
             first = "analyzer.col_type" if name == "types" else "analyzer.col_name"
             third = "analyzer.col_files" if name == "types" else "analyzer.col_share"
             table.setHeaderLabels([tr(first), tr("cleaner.col_size"), tr(third)])
+            header = table.headerItem()
+            left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            header.setTextAlignment(0, left)
+            header.setTextAlignment(2, left)
 
     # -- scanning -------------------------------------------------------------
     def choose_folder(self) -> None:
@@ -302,6 +428,7 @@ class AnalyzerPage(Page):
     def _on_scanned(self, payload: object) -> None:
         self.scan = cast(DiskScan, payload)
         self._set_busy(False)
+        self._show_capacity()
         self._summary()
         self._fill_global_tables()
         self.open_folder(self.scan.root)
@@ -318,7 +445,7 @@ class AnalyzerPage(Page):
             files=format_count(scan.root.files),
             seconds=f"{scan.seconds:.0f}",
         )
-        if scan.denied:
+        if scan.denied and not self.admin.elevated:
             text += " " + tr("analyzer.denied", count=format_count(scan.denied))
         if scan.cancelled:
             text += " " + tr("analyzer.partial")
@@ -332,11 +459,15 @@ class AnalyzerPage(Page):
     # -- browsing -------------------------------------------------------------
     def open_folder(self, node: DiskNode) -> None:
         self.folder = node
-        self.path_label.setText(f"{node.path}  —  {format_bytes(node.size)}")
         self.up_button.setEnabled(node.parent is not None)
         self.treemap.set_folder(node)
+        self.crumbs.set_node(node, format_bytes(node.size))
         self._fill_folder()
         self.show_tab("folder")
+
+    def _open_later(self, node: DiskNode) -> None:
+        # The clicked breadcrumb is destroyed while rebuilding; defer it.
+        QTimer.singleShot(0, self, lambda: self.open_folder(node))
 
     def go_up(self) -> None:
         if self.folder is not None and self.folder.parent is not None:
@@ -347,10 +478,14 @@ class AnalyzerPage(Page):
         self.tabs.setCurrentItem(name)
         self.stack.setCurrentWidget(self.tables[name])
 
-    def _row(self, node: DiskNode, label: str, third: str) -> QTreeWidgetItem:
-        icon = "📁" if node.is_dir else "📄"
-        row = QTreeWidgetItem([f"{icon}  {label}", format_bytes(node.size), third])
+    def _row(self, node: DiskNode, fraction: float, fill: str) -> QTreeWidgetItem:
+        glyph = FluentIcon.FOLDER if node.is_dir else FluentIcon.DOCUMENT
+        row = QTreeWidgetItem([node.name, format_bytes(node.size), ""])
+        row.setIcon(0, kind_icon(glyph, fill))
         row.setData(0, Qt.ItemDataRole.UserRole, node)
+        row.setData(2, FRACTION_ROLE, fraction)
+        row.setData(2, COLOR_ROLE, fill)
+        row.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row.setToolTip(0, str(node.path))
         return row
 
@@ -360,12 +495,16 @@ class AnalyzerPage(Page):
         folder = self.folder
         if folder is None:
             return
-        for node in folder.children[:LIST_LIMIT]:
-            bar = "▮" * max(1, round(node.share() * 8)) if node.size else ""
-            table.addTopLevelItem(self._row(node, node.name, f"{node.share():.0%}  {bar}"))
+        # Same order as the map, so row colours match the blocks.
+        for index, node in enumerate(folder.children[:LIST_LIMIT]):
+            table.addTopLevelItem(self._row(node, node.share(), branch_color(index)))
         if folder.other_files:
             label = tr("analyzer.small_files", count=format_count(folder.other_files))
-            table.addTopLevelItem(QTreeWidgetItem([label, format_bytes(folder.other_size), ""]))
+            row = QTreeWidgetItem([label, format_bytes(folder.other_size), ""])
+            row.setData(2, FRACTION_ROLE, folder.other_size / max(1, folder.size))
+            row.setData(2, COLOR_ROLE, OTHER_COLOR)
+            row.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            table.addTopLevelItem(row)
 
     def _fill_global_tables(self) -> None:
         largest, types = self.tables["largest"], self.tables["types"]
@@ -376,17 +515,14 @@ class AnalyzerPage(Page):
             return
         total = max(1, scan.root.size)
         for node in scan.largest:
-            largest.addTopLevelItem(self._row(node, node.name, f"{node.size / total:.1%}"))
+            largest.addTopLevelItem(self._row(node, node.size / total, type_color(node.extension)))
         for suffix, size, count in scan.extensions:
-            types.addTopLevelItem(
-                QTreeWidgetItem(
-                    [
-                        suffix or tr("analyzer.no_extension"),
-                        format_bytes(size),
-                        format_count(count),
-                    ]
-                )
+            row = QTreeWidgetItem(
+                [suffix or tr("analyzer.no_extension"), format_bytes(size), format_count(count)]
             )
+            row.setIcon(0, kind_icon(FluentIcon.DOCUMENT, type_color(suffix)))
+            row.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            types.addTopLevelItem(row)
 
     def _on_row(self, name: str) -> None:
         rows = self.tables[name].selectedItems()
@@ -410,24 +546,31 @@ class AnalyzerPage(Page):
     def _show_item(self, node: DiskNode | None) -> None:
         self.current = node
         self.blocked_label.setText("")
+        self.item_icon.setVisible(node is not None)
+        self.size_label.setVisible(node is not None)
+        self.verdict_box.setVisible(node is not None)
         if node is None:
             self.name_label.setText(tr("analyzer.nothing_title"))
-            self.meta_label.setText("")
-            self.note_label.setText(tr("analyzer.nothing_body"))
-            self.badge.setVisible(False)
+            self.meta_label.setText(tr("analyzer.nothing_body"))
+            self.meta_label.setToolTip("")
         else:
             info = self.service.info(node)
+            glyph = FluentIcon.FOLDER if node.is_dir else FluentIcon.DOCUMENT
+            fill = self.treemap.color_of(node)
+            if fill == OTHER_COLOR and not node.is_dir:
+                fill = type_color(node.extension)
+            self.item_icon.setPixmap(kind_icon(glyph, fill).pixmap(40, 40))
             self.name_label.setText(node.name)
-            self.meta_label.setText(
-                f"{node.path}\n{format_bytes(node.size)}"
-                + (
-                    f" · {tr('common.files', count=format_count(node.files))}"
-                    if node.is_dir
-                    else ""
-                )
-            )
+            self.size_label.setText(format_bytes(node.size))
+            details = [shorten_path(node.path, parts=4)]
+            if node.parent is not None:
+                share = tr("analyzer.share_of", percent=f"{node.share():.0%}")
+                if node.is_dir:
+                    share += " · " + tr("common.files", count=format_count(node.files))
+                details.append(share)
+            self.meta_label.setText("\n".join(details))
+            self.meta_label.setToolTip(str(node.path))
             self.badge.set_risk(info.risk.value)
-            self.badge.setVisible(True)
             self.note_label.setText(info.text(self.services.config.ui.language))
         self._render_chat()
         self._update_buttons()
@@ -584,5 +727,7 @@ class AnalyzerPage(Page):
         self._set_headers()
         self.input.setPlaceholderText(tr("analyzer.ask_placeholder"))
         self._summary()
+        self._show_capacity()
+        self.up_button.setToolTip(tr("analyzer.up"))
         self._fill_folder()
         self._show_item(self.current)

@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from PySide6.QtWidgets import QBoxLayout
 from pytestqt.qtbot import QtBot
 
 import tidyai.ui.pages.analyzer as analyzer_ui
@@ -426,3 +427,41 @@ def test_admin_button(qtbot: QtBot, services: Services, monkeypatch: pytest.Monk
     elevated = admin_ui.AdminButton(services)
     qtbot.addWidget(elevated)
     assert elevated.elevated and not elevated.button.isVisibleTo(elevated)
+
+
+def test_rule_text_keeps_commands() -> None:
+    note = "Run 'powercfg /h off' as administrator."
+    prompt = build_explain_prompt({"name": "hiberfil.sys", "rule_note": note}, "q")
+    assert json.loads(prompt.user)["item"]["rule_note"] == note
+
+
+@pytest.mark.ui
+def test_disk_page_layout_follows_width_and_breadcrumbs(
+    qtbot: QtBot, services: Services, home: Path
+) -> None:
+    services.analyzer = service(services.db, home, [])
+    services.admin_checker = lambda: True
+    page = analyzer_ui.AnalyzerPage(services)
+    qtbot.addWidget(page)
+    page.resize(1700, 900)
+    page.show()
+    assert page.browser.direction() == QBoxLayout.Direction.RightToLeft
+    page.resize(1000, 650)
+    qtbot.waitUntil(
+        lambda: page.browser.direction() == QBoxLayout.Direction.TopToBottom, timeout=2000
+    )
+    page.set_target(str(home))
+    assert page.capacity_label.text()
+    page.start_scan()
+    qtbot.waitUntil(lambda: page.scan is not None and not page._busy, timeout=5000)
+    downloads = node(page.scan, "Downloads")
+    page.open_folder(node(page.scan, "Downloads", "old"))
+    assert [item.name for item in page.crumbs.nodes][1:] == ["Downloads", "old"]
+    page.crumbs.chosen.emit(downloads)
+    qtbot.waitUntil(lambda: page.folder is downloads, timeout=2000)
+    page.select(node(page.scan, "Downloads", "archive.zip"))
+    assert page.size_label.text() == "2.9 KB"
+    for name in ("folder", "largest", "types"):
+        page.show_tab(name)
+        page.tables[name].grab()
+    page.treemap.grab()

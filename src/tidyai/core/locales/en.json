@@ -514,5 +514,7 @@
   "admin.busy": "Wait until the current operation finishes.",
   "admin.refused": "Rights were not granted. TidyAI keeps running as before.",
   "cleaner.cancel_clean": "Stop cleaning",
-  "cleaner.recycle_limit": "Some items were kept: they would not fit in the Recycle Bin and be erased for good."
+  "cleaner.recycle_limit": "Some items were kept: they would not fit in the Recycle Bin and be erased for good.",
+  "analyzer.capacity": "{drive}  {used} of {total} used  ·  {free} free",
+  "analyzer.share_of": "{percent} of the parent folder"
 }
