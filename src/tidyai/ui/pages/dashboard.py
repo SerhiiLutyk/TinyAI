@@ -19,7 +19,6 @@ from tidyai.core.db import ScanRecord
 from tidyai.core.events import TOPIC_NAVIGATE
 from tidyai.core.i18n import tr
 from tidyai.core.utils import format_bytes, human_datetime
-from tidyai.system.hardware import format_uptime
 from tidyai.system.health import HealthReport, compute_health
 from tidyai.system.models import SystemSnapshot
 from tidyai.system.startup import StartupEntry
@@ -61,6 +60,18 @@ def _usage_color(fraction: float, *, warn: float, bad: float) -> str | None:
     if fraction > warn:
         return RISK_COLORS["review"]
     return None
+
+
+def uptime_text(seconds: float) -> str:
+    """Time since boot in the interface language."""
+    minutes = int(max(0.0, seconds)) // 60
+    days, minutes = divmod(minutes, 1440)
+    hours, minutes = divmod(minutes, 60)
+    if days:
+        return tr("common.uptime_days", days=days, hours=hours)
+    if hours:
+        return tr("common.uptime_hours", hours=hours, minutes=minutes)
+    return tr("common.uptime_minutes", minutes=minutes)
 
 
 class DisksCard(Card):
@@ -120,7 +131,7 @@ class DisksCard(Card):
 
 class DashboardPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
-        super().__init__("dashboard.title", "dashboard.subtitle", parent=parent)
+        super().__init__("dashboard.title", "dashboard.subtitle", max_width=1560, parent=parent)
         self.services = services
         self.admin = AdminButton(services)
         self.add_header_action(self.admin)
@@ -141,15 +152,16 @@ class DashboardPage(Page):
     def _build_ui(self) -> None:
         self.body.addWidget(self._build_hero())
 
-        tiles = QHBoxLayout()
-        tiles.setSpacing(SPACE_M)
+        self._tiles_grid = QGridLayout()
+        self._tiles_grid.setSpacing(SPACE_M)
         self.tile_startup = StatTile("dashboard.startup_items", FluentIcon.POWER_BUTTON)
         self.tile_junk = StatTile("dashboard.junk_found", FluentIcon.BROOM)
         self.tile_smart = StatTile("dashboard.smart", FluentIcon.HEART)
         self.tile_uptime = StatTile("dashboard.uptime", FluentIcon.STOP_WATCH)
-        for tile in (self.tile_startup, self.tile_junk, self.tile_smart, self.tile_uptime):
-            tiles.addWidget(tile, 1)
-        self.body.addLayout(tiles)
+        self._tiles = (self.tile_startup, self.tile_junk, self.tile_smart, self.tile_uptime)
+        self._tile_columns = 0
+        self._relayout_tiles(4)
+        self.body.addLayout(self._tiles_grid)
 
         self.body.addWidget(Label("dashboard.hardware", "heading"))
 
@@ -284,8 +296,20 @@ class DashboardPage(Page):
             self._hardware_grid.setColumnStretch(column, 1 if column < columns else 0)
         self._grid_columns = columns
 
+    def _relayout_tiles(self, columns: int) -> None:
+        if columns == self._tile_columns:
+            return
+        while self._tiles_grid.count():
+            self._tiles_grid.takeAt(0)
+        for index, tile in enumerate(self._tiles):
+            self._tiles_grid.addWidget(tile, index // columns, index % columns)
+        for column in range(4):
+            self._tiles_grid.setColumnStretch(column, 1 if column < columns else 0)
+        self._tile_columns = columns
+
     def resizeEvent(self, event: object) -> None:
         super().resizeEvent(event)  # type: ignore[arg-type]
+        self._relayout_tiles(2 if self.width() < 880 else 4)
         self._relayout_hardware(2 if self.width() - 64 < 900 else 3)
 
     # -- data loading ---------------------------------------------------
@@ -414,7 +438,7 @@ class DashboardPage(Page):
         return tr(
             "dashboard.build_uptime",
             build=snapshot.os.build or tr("common.na"),
-            uptime=format_uptime(snapshot.os.uptime_seconds),
+            uptime=uptime_text(snapshot.os.uptime_seconds),
         )
 
     def _recompute_health(self) -> None:
@@ -451,7 +475,7 @@ class DashboardPage(Page):
         else:
             smart_text = tr("common.na")
         self.tile_smart.set_value(smart_text)
-        self.tile_uptime.set_value(format_uptime(self._snapshot.os.uptime_seconds))
+        self.tile_uptime.set_value(uptime_text(self._snapshot.os.uptime_seconds))
 
     def _update_live(self, snapshot: SystemSnapshot) -> None:
         cpu = snapshot.cpu
@@ -472,7 +496,7 @@ class DashboardPage(Page):
         read_rate, write_rate = self._collector.disk_io_rates()
         disk_mbps = min(100.0, (read_rate + write_rate) / (1024 * 1024))
         self.sparkline.append(cpu.usage_pct, memory.usage_pct, disk_mbps)
-        self.tile_uptime.set_value(format_uptime(snapshot.os.uptime_seconds))
+        self.tile_uptime.set_value(uptime_text(snapshot.os.uptime_seconds))
 
     def _tick(self) -> None:
         if self._snapshot is None:

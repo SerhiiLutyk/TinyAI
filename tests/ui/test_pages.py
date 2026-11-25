@@ -17,6 +17,7 @@ from tidyai.core.container import Services
 from tidyai.core.i18n import configure, tr
 from tidyai.safety import RestorePointResult
 from tidyai.ui.main_window import MainWindow
+from tidyai.ui.pages.dashboard import uptime_text
 from tidyai.ui.theme import apply_theme, build_stylesheet
 from tidyai.ui.widgets.dialogs import TypedConfirmDialog
 
@@ -143,3 +144,31 @@ def test_permanent_delete_needs_the_word(qtbot: QtBot, services: Services) -> No
     assert dialog.yesButton.isEnabled()
     assert dialog.validate()
     dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [(300, "5 хв"), (7500, "2 год 5 хв"), (90000, "1 д 1 год")],
+)
+def test_uptime_is_translated(seconds: int, expected: str) -> None:
+    configure("uk")
+    assert uptime_text(seconds) == expected
+
+
+def test_layout_adapts_to_the_window(qtbot: QtBot, services: Services) -> None:
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.resize(1500, 900)
+    window.show()
+    assert window._rail_wide
+    window.resize(1000, 650)
+    qtbot.waitUntil(lambda: window._rail_wide is False, timeout=2000)
+    dashboard = window.dashboard_page
+    dashboard.resize(800, 600)
+    qtbot.waitUntil(lambda: dashboard._tile_columns == 2, timeout=2000)
+    window.show_page("settings")
+    settings = window.settings_page
+    assert not settings.roots_list.isVisibleTo(settings)
+    assert settings.search_list.isVisibleTo(settings)
+    window.resize(1500, 900)
+    qtbot.waitUntil(lambda: window._rail_wide is True, timeout=2000)

@@ -150,7 +150,7 @@ class AnalyzerPage(Page):
 
         capacity = QVBoxLayout()
         capacity.setSpacing(5)
-        self.capacity_label = Label(role="strong")
+        self.capacity_label = Label(role="strong", wrap=True)
         self.capacity_bar = MiniBar(height=8)
         capacity.addWidget(self.capacity_label)
         capacity.addWidget(self.capacity_bar)
@@ -273,6 +273,17 @@ class AnalyzerPage(Page):
         card = Card(padding=18)
         self.inspector = card
         card.setFixedWidth(330)
+        scroll = QScrollArea()
+        scroll.setObjectName("pageScroll")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        holder = QWidget()
+        holder.setObjectName("transparent")
+        body = QVBoxLayout(holder)
+        body.setContentsMargins(0, 0, 4, 0)
+        body.setSpacing(SPACE_S)
         head = QHBoxLayout()
         head.setSpacing(12)
         self.item_icon = QLabel()
@@ -286,10 +297,10 @@ class AnalyzerPage(Page):
         titles.addWidget(self.name_label)
         titles.addWidget(self.size_label)
         head.addLayout(titles, 1)
-        card.content.addLayout(head)
+        body.addLayout(head)
         self.meta_label = Label(role="caption", wrap=True)
         self.meta_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        card.content.addWidget(self.meta_label)
+        body.addWidget(self.meta_label)
 
         self.verdict_box = Card(padding=12, name="inset")
         badge_row = QHBoxLayout()
@@ -299,7 +310,7 @@ class AnalyzerPage(Page):
         self.verdict_box.content.addLayout(badge_row)
         self.note_label = Label(role="muted", wrap=True)
         self.verdict_box.content.addWidget(self.note_label)
-        card.content.addWidget(self.verdict_box)
+        body.addWidget(self.verdict_box)
         buttons = QHBoxLayout()
         buttons.setSpacing(SPACE_S)
         self.explorer_button = translated(
@@ -310,28 +321,14 @@ class AnalyzerPage(Page):
         self.delete_button.clicked.connect(self.recycle_current)
         buttons.addWidget(self.explorer_button)
         buttons.addWidget(self.delete_button)
-        card.content.addLayout(buttons)
+        body.addLayout(buttons)
         self.blocked_label = Label(role="caption", wrap=True)
-        card.content.addWidget(self.blocked_label)
+        body.addWidget(self.blocked_label)
 
-        scroll = QScrollArea()
-        scroll.setObjectName("pageScroll")
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.viewport().setAutoFillBackground(False)
-        holder = QWidget()
-        holder.setObjectName("transparent")
-        self._chat = QVBoxLayout(holder)
-        self._chat.setContentsMargins(0, 0, 4, 0)
+        self._chat = QVBoxLayout()
         self._chat.setSpacing(SPACE_S)
         self._chat.addStretch(1)
-        scroll.setWidget(holder)
-        holder.setAutoFillBackground(False)
-        self.chat_scroll = scroll
-        scroll.setMinimumHeight(0)
-        card.content.addWidget(scroll, 1)
-
+        body.addLayout(self._chat, 1)
         self.chips: list[PushButton] = []
         chip_column = QVBoxLayout()
         chip_column.setSpacing(5)
@@ -341,7 +338,11 @@ class AnalyzerPage(Page):
             chip.clicked.connect(lambda _=False, value=key: self.ask(tr(value)))
             chip_column.addWidget(chip)
             self.chips.append(chip)
-        card.content.addLayout(chip_column)
+        body.addLayout(chip_column)
+        scroll.setWidget(holder)
+        holder.setAutoFillBackground(False)
+        self.chat_scroll = scroll
+        card.content.addWidget(scroll, 1)
         row = QHBoxLayout()
         self.input = LineEdit()
         self.input.setMaxLength(500)
@@ -542,6 +543,7 @@ class AnalyzerPage(Page):
             return
         self.treemap.set_current(node)
         self._show_item(node)
+        self.chat_scroll.verticalScrollBar().setValue(0)
 
     def _show_item(self, node: DiskNode | None) -> None:
         self.current = node

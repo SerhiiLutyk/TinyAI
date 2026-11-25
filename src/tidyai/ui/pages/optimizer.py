@@ -40,7 +40,7 @@ from tidyai.ui.widgets.cards import (
     clear_layout,
     translated,
 )
-from tidyai.ui.widgets.page import Page
+from tidyai.ui.widgets.page import Page, align_headers
 from tidyai.ui.widgets.payload_dialog import confirm_payload
 from tidyai.ui.widgets.workers import Worker
 
@@ -109,7 +109,7 @@ class RecommendationCard(Card):
 
 class OptimizerPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
-        super().__init__("optimizer.title", "optimizer.subtitle", parent=parent)
+        super().__init__("optimizer.title", "optimizer.subtitle", max_width=1180, parent=parent)
         self.services = services
         self.service: OptimizerService = (
             cast(OptimizerService, services.optimizer)
@@ -146,8 +146,8 @@ class OptimizerPage(Page):
                 onClick=lambda _=False, value=mode: self.set_mode(value),
             )
         self.mode_switch.setCurrentItem(self.mode)
-        self.mode_switch.setMaximumWidth(460)
-        texts.addWidget(self.mode_switch)
+        self.mode_switch.setMinimumWidth(380)
+        texts.addWidget(self.mode_switch, 0, Qt.AlignmentFlag.AlignLeft)
         self.mode_hint = Label(role="muted", wrap=True)
         texts.addWidget(self.mode_hint)
         self.plan_label = Label(role="caption")
@@ -157,6 +157,7 @@ class OptimizerPage(Page):
             PrimaryPushButton(FluentIcon.ROBOT, ""), "optimizer.analyze"
         )
         self.analyze_button.setMinimumSize(220, 40)
+        self.analyze_button.setMaximumWidth(260)
         self.analyze_button.clicked.connect(self.analyze)
         top.addWidget(self.analyze_button, 0, Qt.AlignmentFlag.AlignVCenter)
         hero.content.addLayout(top)
@@ -213,6 +214,7 @@ class OptimizerPage(Page):
                 tr("optimizer.col_impact"),
             ]
         )
+        align_headers(self.startup_table)
         state = self._state
         active = state.active_plan if state else None
         name = tr("common.na")

@@ -60,7 +60,7 @@ from tidyai.ui.widgets.cards import (
     translated,
 )
 from tidyai.ui.widgets.dialogs import confirm_permanent
-from tidyai.ui.widgets.page import Page
+from tidyai.ui.widgets.page import Page, align_headers
 from tidyai.ui.widgets.payload_dialog import confirm_payload
 from tidyai.ui.widgets.workers import ProgressWorker, Worker
 
@@ -171,7 +171,7 @@ class CategoryCard(Card):
 
 class CleanerPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
-        super().__init__("cleaner.title", "cleaner.subtitle", parent=parent)
+        super().__init__("cleaner.title", "cleaner.subtitle", max_width=1560, parent=parent)
         self.services = services
         self._signature = self._config_signature()
         injected = services.cleaner
@@ -390,6 +390,7 @@ class CleanerPage(Page):
                 tr("cleaner.col_reason"),
             ]
         )
+        align_headers(self.preview)
 
     def _populate_cards(self) -> None:
         for card in self.cards.values():

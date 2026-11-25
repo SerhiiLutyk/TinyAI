@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QScrollArea,
     QSizePolicy,
+    QTreeWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +33,7 @@ class Page(QWidget):
         subtitle_key: str | None = None,
         *,
         scroll: bool = True,
+        max_width: int = 0,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -48,6 +50,18 @@ class Page(QWidget):
         content_layout.setContentsMargins(PAGE_PADDING, 20, PAGE_PADDING, 28)
         content_layout.setSpacing(SPACE_L)
 
+        # A centred column: ``max_width`` keeps lines short on wide screens.
+        holder = QWidget()
+        holder.setObjectName("transparent")
+        centre = QHBoxLayout(holder)
+        centre.setContentsMargins(0, 0, 0, 0)
+        centre.setSpacing(0)
+        if max_width:
+            self._content.setMaximumWidth(max_width)
+        centre.addStretch(0)
+        centre.addWidget(self._content, 1)
+        centre.addStretch(0)
+
         if scroll:
             area = QScrollArea()
             area.setObjectName("pageScroll")
@@ -55,11 +69,12 @@ class Page(QWidget):
             area.setFrameShape(QFrame.Shape.NoFrame)
             area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             area.viewport().setAutoFillBackground(False)
-            area.setWidget(self._content)
+            area.setWidget(holder)
+            holder.setAutoFillBackground(False)
             self._content.setAutoFillBackground(False)
             outer.addWidget(area)
         else:
-            outer.addWidget(self._content, 1)
+            outer.addWidget(holder, 1)
 
         header = QHBoxLayout()
         header.setSpacing(SPACE_L)
@@ -107,3 +122,10 @@ class Page(QWidget):
             position=InfoBarPosition.TOP_RIGHT,
             duration=5000,
         )
+
+
+def align_headers(tree: QTreeWidget) -> None:
+    """Left-align column titles so they sit above their values."""
+    header = tree.headerItem()
+    for column in range(tree.columnCount()):
+        header.setTextAlignment(column, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)

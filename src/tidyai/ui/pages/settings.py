@@ -118,7 +118,7 @@ class SettingRow(QWidget):
 
 class SettingsPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
-        super().__init__("settings.title", "settings.subtitle", parent=parent)
+        super().__init__("settings.title", "settings.subtitle", max_width=1040, parent=parent)
         self.services = services
         self._rows: list[SettingRow] = []
         self._loading = False
@@ -130,6 +130,7 @@ class SettingsPage(Page):
         self._build_appearance_section()
         self._build_footer()
         self._translate_switches()
+        self._translate_suffixes()
         self._load_values()
 
     # -- construction ---------------------------------------------------
@@ -199,8 +200,8 @@ class SettingsPage(Page):
 
         self.timeout_spin = DoubleSpinBox()
         self.timeout_spin.setRange(5.0, 300.0)
+        self.timeout_spin.setDecimals(0)
         self.timeout_spin.setSingleStep(5.0)
-        self.timeout_spin.setSuffix(" s")
         self.timeout_spin.setMinimumWidth(130)
         self.timeout_spin.valueChanged.connect(self._persist)
         self._row(column, "settings.timeout", self.timeout_spin)
@@ -275,14 +276,12 @@ class SettingsPage(Page):
 
         self.age_spin = SpinBox()
         self.age_spin.setRange(0, 3650)
-        self.age_spin.setSuffix(" d")
         self.age_spin.setMinimumWidth(130)
         self.age_spin.valueChanged.connect(self._persist)
         self._row(column, "settings.min_age", self.age_spin)
 
         self.large_size_spin = SpinBox()
         self.large_size_spin.setRange(10, 100_000)
-        self.large_size_spin.setSuffix(" MB")
         self.large_size_spin.setMinimumWidth(130)
         self.large_size_spin.valueChanged.connect(self._persist)
         self._row(column, "settings.large_file_size", self.large_size_spin)
@@ -290,7 +289,6 @@ class SettingsPage(Page):
         column.addWidget(Label("settings.extra_roots", "body"))
         column.addWidget(Label("settings.extra_roots_hint", "caption", wrap=True))
         self.roots_list = ListWidget()
-        self.roots_list.setMinimumHeight(96)
         column.addWidget(self.roots_list)
         roots_actions = QHBoxLayout()
         roots_actions.setSpacing(SPACE_S)
@@ -306,7 +304,6 @@ class SettingsPage(Page):
         column.addWidget(Label("settings.search_roots", "body"))
         column.addWidget(Label("settings.search_roots_hint", "caption", wrap=True))
         self.search_list = ListWidget()
-        self.search_list.setMinimumHeight(96)
         column.addWidget(self.search_list)
         search_actions = QHBoxLayout()
         search_actions.setSpacing(SPACE_S)
@@ -414,6 +411,7 @@ class SettingsPage(Page):
             self.animations_switch.setChecked(ui.animations)
             self._refresh_key_status()
             self._update_provider_enabled()
+            self._fit_lists()
         finally:
             self._loading = False
 
@@ -488,6 +486,7 @@ class SettingsPage(Page):
         self._flash_saved()
 
     def _flash_saved(self) -> None:
+        self._fit_lists()
         self.saved_label.setText(tr("settings.saved"))
 
     # -- actions --------------------------------------------------------
@@ -704,6 +703,23 @@ class SettingsPage(Page):
     def advisor(self) -> AiAdvisor:
         return self.services.get_advisor()
 
+    def _fit_lists(self) -> None:
+        """Folder lists are only as tall as their content; empty ones vanish."""
+        for folders, remove in (
+            (self.roots_list, self.remove_root_button),
+            (self.search_list, self.remove_search_button),
+        ):
+            count = folders.count()
+            folders.setVisible(count > 0)
+            remove.setVisible(count > 0)
+            if count:
+                folders.setFixedHeight(min(count, 6) * max(36, folders.sizeHintForRow(0)) + 12)
+
+    def _translate_suffixes(self) -> None:
+        self.timeout_spin.setSuffix(f" {tr('settings.unit_seconds')}")
+        self.age_spin.setSuffix(f" {tr('settings.unit_days')}")
+        self.large_size_spin.setSuffix(f" {tr('settings.unit_megabytes')}")
+
     def _translate_switches(self) -> None:
         for switch in self.findChildren(SwitchButton):
             switch.setOnText(tr("common.enabled"))
@@ -713,6 +729,7 @@ class SettingsPage(Page):
     def retranslate(self) -> None:
         super().retranslate()
         self._translate_switches()
+        self._translate_suffixes()
         self.local_card.retranslate()
         self.key_edit.setPlaceholderText(tr("settings.key_placeholder"))
         self.save_key_button.setText(tr("settings.save_key"))

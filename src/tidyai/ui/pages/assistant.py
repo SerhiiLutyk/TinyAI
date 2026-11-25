@@ -7,6 +7,7 @@ from typing import Any, cast
 from PySide6.QtCore import Qt, QThreadPool, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 from qfluentwidgets import (
+    FlowLayout,
     FluentIcon,
     IndeterminateProgressBar,
     LineEdit,
@@ -54,7 +55,13 @@ class Bubble(QWidget):
 
 class AssistantPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
-        super().__init__("assistant.title", "assistant.subtitle", scroll=False, parent=parent)
+        super().__init__(
+            "assistant.title",
+            "assistant.subtitle",
+            scroll=False,
+            max_width=980,
+            parent=parent,
+        )
         self.services = services
         self._busy = False
         self.messages: list[Bubble] = []
@@ -85,22 +92,25 @@ class AssistantPage(Page):
         self.progress.setVisible(False)
         self.body.addWidget(self.progress)
 
-        chips = QHBoxLayout()
-        chips.setSpacing(SPACE_S)
+        chip_holder = QWidget()
+        chip_holder.setObjectName("transparent")
+        chips = FlowLayout(chip_holder)
+        chips.setContentsMargins(0, 0, 0, 0)
+        chips.setHorizontalSpacing(SPACE_S)
+        chips.setVerticalSpacing(SPACE_S)
         self.chips: list[PushButton] = []
         for key in QUICK_QUESTIONS:
             chip = translated(PushButton(), key)
             chip.clicked.connect(lambda _=False, value=key: self.ask(tr(value)))
             chips.addWidget(chip)
             self.chips.append(chip)
-        chips.addStretch(1)
         for page, key in (("cleaner", "nav.cleaner"), ("optimizer", "nav.optimizer")):
             link = translated(PushButton(FluentIcon.RIGHT_ARROW, ""), key)
             link.clicked.connect(
                 lambda _=False, value=page: self.services.bus.publish(TOPIC_NAVIGATE, value)
             )
             chips.addWidget(link)
-        self.body.addLayout(chips)
+        self.body.addWidget(chip_holder)
 
         row = QHBoxLayout()
         row.setSpacing(SPACE_S)

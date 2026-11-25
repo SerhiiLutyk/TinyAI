@@ -32,7 +32,7 @@ from tidyai.reports import build_report, write_markdown, write_pdf
 from tidyai.safety import UndoResult
 from tidyai.ui.theme import SPACE_M
 from tidyai.ui.widgets.cards import Card, EmptyState, Label, StatTile, translated
-from tidyai.ui.widgets.page import Page
+from tidyai.ui.widgets.page import Page, align_headers
 from tidyai.ui.widgets.workers import Worker
 
 TABS = ("changes", "scans", "audit")
@@ -66,7 +66,7 @@ HEADERS = {
 
 class HistoryPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
-        super().__init__("history.title", "history.subtitle", parent=parent)
+        super().__init__("history.title", "history.subtitle", max_width=1360, parent=parent)
         self.services = services
         self._busy = False
         self.current = "changes"
@@ -144,6 +144,7 @@ class HistoryPage(Page):
         db = self.services.db
         for name, table in self.tables.items():
             table.setHeaderLabels([tr(key) for key in HEADERS[name]])
+            align_headers(table)
             table.clear()
 
         actions = db.list_actions(limit=300)

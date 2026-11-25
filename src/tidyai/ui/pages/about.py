@@ -4,18 +4,20 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from qfluentwidgets import FluentIcon
 
 from tidyai import __version__
 from tidyai.core.container import Services
 from tidyai.core.i18n import tr
 from tidyai.ui.icons import brand_pixmap
-from tidyai.ui.widgets.cards import Card, Label
+from tidyai.ui.theme import SPACE_M
+from tidyai.ui.widgets.cards import Card, IconBadge, Label
 from tidyai.ui.widgets.page import Page
 
 
 class AboutPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
-        super().__init__("about.title", None, parent=parent)
+        super().__init__("about.title", None, max_width=980, parent=parent)
         self.services = services
         card = Card(padding=28)
         layout = QHBoxLayout()
@@ -35,4 +37,18 @@ class AboutPage(Page):
         right.addWidget(Label("about.license", "caption"))
         layout.addLayout(right, 1)
         self.body.addWidget(card)
+        promises = QHBoxLayout()
+        promises.setSpacing(SPACE_M)
+        for icon, key in (
+            (FluentIcon.CERTIFICATE, "safety"),
+            (FluentIcon.HIDE, "privacy"),
+            (FluentIcon.HISTORY, "undo"),
+        ):
+            tile = Card(padding=20, hoverable=True)
+            tile.content.addWidget(IconBadge(icon))
+            tile.content.addWidget(Label(f"about.{key}_title", "heading", wrap=True))
+            tile.content.addWidget(Label(f"about.{key}_body", "muted", wrap=True))
+            tile.content.addStretch(1)
+            promises.addWidget(tile, 1)
+        self.body.addLayout(promises)
         self.body.addStretch(1)

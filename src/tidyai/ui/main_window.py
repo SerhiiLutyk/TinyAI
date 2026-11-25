@@ -18,6 +18,9 @@ from tidyai.ui.pages.optimizer import OptimizerPage
 from tidyai.ui.pages.settings import SettingsPage
 from tidyai.ui.theme import refresh_stylesheet
 
+#: Window width from which the navigation rail shows its labels.
+WIDE_WINDOW = 1180
+
 
 class MainWindow(FluentWindow):
     """Top-level window.  Owns the page instances and the navigation rail."""
@@ -54,8 +57,9 @@ class MainWindow(FluentWindow):
         )
 
         self.navigationInterface.setExpandWidth(228)
-        self.navigationInterface.setMinimumExpandWidth(1000)
-        self.navigationInterface.expand(useAni=False)
+        self.navigationInterface.setMinimumExpandWidth(WIDE_WINDOW)
+        self._rail_wide: bool | None = None
+        self._sync_rail()
         self.stackedWidget.setContentsMargins(0, 0, 0, 0)
         self.stackedWidget.currentChanged.connect(self._on_page_changed)
         services.bus.subscribe("navigate", self._handle_navigate)
@@ -88,6 +92,22 @@ class MainWindow(FluentWindow):
             geometry.center().x() - self.width() // 2,
             geometry.center().y() - self.height() // 2,
         )
+
+    def _sync_rail(self) -> None:
+        """Expanded labels on wide windows, icons only when space is tight."""
+        wide = self.width() >= WIDE_WINDOW
+        if wide == self._rail_wide:
+            return
+        self._rail_wide = wide
+        if wide:
+            self.navigationInterface.expand(useAni=False)
+        else:
+            self.navigationInterface.panel.collapse()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "_rail_wide"):
+            self._sync_rail()
 
     def _on_page_changed(self, index: int) -> None:
         page = self.stackedWidget.widget(index)

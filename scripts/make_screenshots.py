@@ -27,7 +27,9 @@ def main() -> int:
     parser.add_argument("--theme", choices=("dark", "light"), default="dark")
     parser.add_argument("--lang", choices=("uk", "en"), default="uk")
     parser.add_argument("--out", type=Path, default=ROOT / "docs" / "screenshots")
+    parser.add_argument("--size", default="1280x880", help="window size, WIDTHxHEIGHT")
     options = parser.parse_args()
+    width, height = (int(part) for part in options.size.split("x"))
 
     # Neither %TEMP% nor Documents: the analyzer would rightly call demo files
     # temporary or personal.  The folder is removed when the script ends.
@@ -52,7 +54,7 @@ def main() -> int:
     services = build_demo_services(work, language=options.lang, theme=options.theme)
     apply_theme(services.config)
     window = MainWindow(services)
-    window.resize(1280, 880)
+    window.resize(width, height)
     window.show()
     options.out.mkdir(parents=True, exist_ok=True)
 
@@ -106,7 +108,7 @@ def main() -> int:
     window.resize(1900, 1040)
     settle()
     grab("analyzer_wide")
-    window.resize(1280, 880)
+    window.resize(width, height)
     settle()
 
     window.show_page("optimizer")
