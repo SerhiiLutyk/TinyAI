@@ -143,14 +143,15 @@ def demo_memory() -> MemoryStats:
     return MemoryStats(
         total=32 * _GB,
         used=19 * _GB,
-        commit_total=40 * _GB,
-        commit_used=24 * _GB,
-        cache=7 * _GB,
+        page_total=16 * _GB,
+        page_used=2 * _GB,
+        cache_total=4 * _GB,
+        cache_used=2 * _GB,
     )
 
 
 def demo_clean(regions: Sequence[str], *, elevated: bool) -> MemoryResult:
-    after = MemoryStats(32 * _GB, 15 * _GB, 40 * _GB, 22 * _GB, 3 * _GB)
+    after = MemoryStats(32 * _GB, 15 * _GB, 16 * _GB, 2 * _GB, 4 * _GB, 1 * _GB)
     return MemoryResult(demo_memory(), after, done=tuple(regions)[:1])
 
 

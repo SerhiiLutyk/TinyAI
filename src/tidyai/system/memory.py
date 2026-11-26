@@ -8,6 +8,7 @@ working sets of the current user's own programs can be trimmed.
 from __future__ import annotations
 
 import ctypes
+import mmap
 import sys
 from collections.abc import Callable, Iterable
 from ctypes import wintypes
@@ -17,6 +18,8 @@ from typing import Any, Final, Protocol
 import psutil
 from loguru import logger
 
+_SYSTEM_PAGE_FILES = 18
+_SYSTEM_FILE_CACHE = 21
 _SYSTEM_MEMORY_LIST = 80
 _SYSTEM_COMBINE_MEMORY = 130
 _SYSTEM_REGISTRY_RECONCILE = 155
@@ -39,13 +42,22 @@ _OPEN_EXISTING = 3
 _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 
+def _share(used: int, total: int) -> float:
+    return 100.0 * used / total if total else 0.0
+
+
 @dataclass(frozen=True)
 class MemoryStats:
+    """The three figures Mem Reduct shows, in bytes."""
+
     total: int = 0
     used: int = 0
-    commit_total: int = 0
-    commit_used: int = 0
-    cache: int = 0
+    #: Space taken inside the page files, and their size.
+    page_total: int = 0
+    page_used: int = 0
+    #: The Windows file cache now, and the largest it has been.
+    cache_total: int = 0
+    cache_used: int = 0
 
     @property
     def free(self) -> int:
@@ -53,15 +65,15 @@ class MemoryStats:
 
     @property
     def percent(self) -> float:
-        return 100.0 * self.used / self.total if self.total else 0.0
+        return _share(self.used, self.total)
 
     @property
-    def commit_percent(self) -> float:
-        return 100.0 * self.commit_used / self.commit_total if self.commit_total else 0.0
+    def page_percent(self) -> float:
+        return _share(self.page_used, self.page_total)
 
     @property
     def cache_percent(self) -> float:
-        return 100.0 * self.cache / self.total if self.total else 0.0
+        return _share(self.cache_used, self.cache_total)
 
 
 @dataclass(frozen=True)
@@ -104,23 +116,63 @@ class _MemoryStatus(ctypes.Structure):
     )
 
 
-class _Performance(ctypes.Structure):
+class _FileCache(ctypes.Structure):
+    """``SYSTEM_FILECACHE_INFORMATION``; sizes in bytes."""
+
     _fields_ = (
-        ("size", wintypes.DWORD),
-        ("commit_total", ctypes.c_size_t),
-        ("commit_limit", ctypes.c_size_t),
-        ("commit_peak", ctypes.c_size_t),
-        ("physical_total", ctypes.c_size_t),
-        ("physical_available", ctypes.c_size_t),
-        ("system_cache", ctypes.c_size_t),
-        ("kernel_total", ctypes.c_size_t),
-        ("kernel_paged", ctypes.c_size_t),
-        ("kernel_nonpaged", ctypes.c_size_t),
-        ("page_size", ctypes.c_size_t),
-        ("handles", wintypes.DWORD),
-        ("processes", wintypes.DWORD),
-        ("threads", wintypes.DWORD),
+        ("current", ctypes.c_size_t),
+        ("peak", ctypes.c_size_t),
+        ("faults", wintypes.ULONG),
+        ("minimum", ctypes.c_size_t),
+        ("maximum", ctypes.c_size_t),
+        ("current_with_transition", ctypes.c_size_t),
+        ("peak_with_transition", ctypes.c_size_t),
+        ("repurposed", wintypes.ULONG),
+        ("flags", wintypes.ULONG),
     )
+
+
+class _PageFile(ctypes.Structure):
+    """Start of ``SYSTEM_PAGEFILE_INFORMATION``; sizes in pages."""
+
+    _fields_ = (
+        ("next", wintypes.ULONG),
+        ("total", wintypes.ULONG),
+        ("used", wintypes.ULONG),
+        ("peak", wintypes.ULONG),
+    )
+
+
+def _query(information: int, buffer: Any, size: int) -> bool:
+    """A read-only system query; it needs no administrator rights."""
+    query = ctypes.windll.ntdll.NtQuerySystemInformation
+    query.restype = ctypes.c_long
+    query.argtypes = (ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.c_void_p)
+    return bool(query(information, buffer, size, None) >= 0)
+
+
+def _file_cache() -> tuple[int, int]:
+    """``(size now, peak size)`` of the file cache."""
+    cache = _FileCache()
+    if not _query(_SYSTEM_FILE_CACHE, ctypes.byref(cache), ctypes.sizeof(cache)):
+        return 0, 0
+    return int(cache.current), max(int(cache.current), int(cache.peak))
+
+
+def _page_files() -> tuple[int, int]:
+    """``(used, size)`` over all page files; zeros when there are none."""
+    buffer = ctypes.create_string_buffer(16384)
+    if not _query(_SYSTEM_PAGE_FILES, buffer, len(buffer)):
+        return 0, 0
+    used = total = offset = 0
+    while True:
+        entry = _PageFile.from_buffer(buffer, offset)
+        used += entry.used
+        total += entry.total
+        if not entry.next:
+            break
+        offset += entry.next
+    return used * mmap.PAGESIZE, total * mmap.PAGESIZE
 
 
 def read_memory() -> MemoryStats:
@@ -132,17 +184,15 @@ def read_memory() -> MemoryStats:
     status.length = ctypes.sizeof(status)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         return MemoryStats()
-    performance = _Performance()
-    performance.size = ctypes.sizeof(performance)
-    cache = 0
-    if ctypes.windll.psapi.GetPerformanceInfo(ctypes.byref(performance), performance.size):
-        cache = int(performance.system_cache) * int(performance.page_size)
+    page_used, page_total = _page_files()
+    cache_used, cache_total = _file_cache()
     return MemoryStats(
         total=status.total_physical,
         used=status.total_physical - status.free_physical,
-        commit_total=status.total_commit,
-        commit_used=status.total_commit - status.free_commit,
-        cache=cache,
+        page_total=page_total,
+        page_used=page_used,
+        cache_total=cache_total,
+        cache_used=cache_used,
     )
 
 

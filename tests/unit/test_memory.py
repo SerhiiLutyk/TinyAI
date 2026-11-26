@@ -37,9 +37,10 @@ def stats(percent: float = 50) -> MemoryStats:
     return MemoryStats(
         total=100 * GB,
         used=int(percent * GB),
-        commit_total=120 * GB,
-        commit_used=60 * GB,
-        cache=10 * GB,
+        page_total=20 * GB,
+        page_used=2 * GB,
+        cache_total=4 * GB,
+        cache_used=1 * GB,
     )
 
 
@@ -59,11 +60,11 @@ class FakeApi:
 def test_real_memory_figures_are_consistent() -> None:
     current = read_memory()
     assert current.total > current.used > 0
-    assert current.commit_total >= current.commit_used > 0
-    assert 0 < current.cache < current.total
+    assert 0 <= current.page_used <= current.page_total
+    assert 0 < current.cache_used <= current.cache_total < current.total
     assert 0 < current.percent < 100
     assert current.free == current.total - current.used
-    assert MemoryStats().percent == MemoryStats().commit_percent == 0
+    assert MemoryStats().percent == MemoryStats().page_percent == 0
     assert MemoryStats().cache_percent == 0
 
 
@@ -302,6 +303,10 @@ def test_memory_page(qtbot: QtBot, services: Services, monkeypatch: pytest.Monke
     qtbot.waitUntil(lambda: not window.memory_monitor.busy, timeout=3000)
     assert "10.0 GB" in page.result_label.text()
     page.physical.gauge.grab()
+    assert page.page_file.gauge.percent == 10
+    assert page.cache.gauge.percent == 25
+    page._show_figures(MemoryStats(total=8 * GB, used=4 * GB))
+    assert page.page_file.detail.text() != "0 B"
 
     for box in page.region_boxes.values():
         box.setChecked(False)

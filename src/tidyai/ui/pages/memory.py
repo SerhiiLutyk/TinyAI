@@ -105,17 +105,17 @@ class GaugeColumn(QWidget):
 
 
 class UsageChart(QWidget):
-    """Physical (filled) and committed (dashed) usage over the last minutes."""
+    """Physical (filled) and page file (dashed) usage over the last minutes."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.physical: deque[float] = deque(maxlen=HISTORY)
-        self.commit: deque[float] = deque(maxlen=HISTORY)
+        self.page_file: deque[float] = deque(maxlen=HISTORY)
         self.setMinimumHeight(92)
 
-    def append(self, physical: float, commit: float) -> None:
+    def append(self, physical: float, page_file: float) -> None:
         self.physical.append(max(0.0, min(100.0, physical)))
-        self.commit.append(max(0.0, min(100.0, commit)))
+        self.page_file.append(max(0.0, min(100.0, page_file)))
         self.update()
 
     @staticmethod
@@ -156,7 +156,7 @@ class UsageChart(QWidget):
             painter.fillPath(fill, gradient)
             painter.strokePath(line, QPen(accent, 2))
             dashed = QPen(QColor(color("muted")), 1.5, Qt.PenStyle.DashLine)
-            painter.strokePath(self._line(self.commit, area), dashed)
+            painter.strokePath(self._line(self.page_file, area), dashed)
         painter.end()
 
 
@@ -249,9 +249,10 @@ class MemoryPage(Page):
         top = QHBoxLayout()
         top.setSpacing(SPACE_L)
         self.physical = GaugeColumn("memory.physical")
-        self.commit = GaugeColumn("memory.commit")
+        self.page_file = GaugeColumn("memory.pagefile")
         self.cache = GaugeColumn("memory.cache")
-        for column in (self.physical, self.commit, self.cache):
+        self.cache.setToolTip(tr("memory.cache_hint"))
+        for column in (self.physical, self.page_file, self.cache):
             top.addWidget(column, 2)
 
         action = QVBoxLayout()
@@ -283,9 +284,9 @@ class MemoryPage(Page):
         legend.addWidget(Label("memory.history", "overline"))
         legend.addStretch(1)
         self.physical_legend = Label(role="accent")
-        self.commit_legend = Label(role="caption")
+        self.page_legend = Label(role="caption")
         legend.addWidget(self.physical_legend)
-        legend.addWidget(self.commit_legend)
+        legend.addWidget(self.page_legend)
         hero.content.addLayout(legend)
         self.chart = UsageChart()
         hero.content.addWidget(self.chart)
@@ -294,7 +295,7 @@ class MemoryPage(Page):
 
     def _legend(self) -> None:
         self.physical_legend.setText(f"━ {tr('memory.legend_physical')}")
-        self.commit_legend.setText(f"┅ {tr('memory.legend_commit')}")
+        self.page_legend.setText(f"┅ {tr('memory.legend_pagefile')}")
 
     def _build_regions(self) -> Card:
         card = Card(padding=20)
@@ -502,13 +503,15 @@ class MemoryPage(Page):
     def show_stats(self, stats: object) -> None:
         if not isinstance(stats, MemoryStats):
             return
-        self.chart.append(stats.percent, stats.commit_percent)
+        self.chart.append(stats.percent, stats.page_percent)
         self._show_figures(stats)
 
     def _show_figures(self, stats: MemoryStats) -> None:
         self.physical.show_value(stats.percent, stats.used, stats.total)
-        self.commit.show_value(stats.commit_percent, stats.commit_used, stats.commit_total)
-        self.cache.show_value(stats.cache_percent, stats.cache, stats.total)
+        self.page_file.show_value(stats.page_percent, stats.page_used, stats.page_total)
+        if not stats.page_total:
+            self.page_file.detail.setText(tr("memory.no_pagefile"))
+        self.cache.show_value(stats.cache_percent, stats.cache_used, stats.cache_total)
         self.free_label.setText(format_bytes(stats.free))
         state, tone = "ok", "safe"
         if stats.percent >= 90:
@@ -598,6 +601,7 @@ class MemoryPage(Page):
         super().retranslate()
         self.interval_spin.setSuffix(f" {tr('memory.minutes')}")
         self._legend()
+        self.cache.setToolTip(tr("memory.cache_hint"))
         self._show_figures(self.monitor.stats)
         if self.monitor.last_result is not None:
             self._show_result(self.describe(self.monitor.last_result))

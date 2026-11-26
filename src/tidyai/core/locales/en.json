@@ -634,7 +634,6 @@
   "memory.title": "Memory",
   "memory.subtitle": "Watch memory and release it by hand or automatically, like Mem Reduct.",
   "memory.physical": "Physical memory",
-  "memory.commit": "Committed (with page file)",
   "memory.cache": "System cache",
   "memory.of": "{used} of {total}",
   "memory.clean": "Clean memory",
@@ -691,7 +690,6 @@
   "memory.not_yet": "Not cleaned in this session yet.",
   "memory.history": "Last 5 minutes",
   "memory.legend_physical": "physical",
-  "memory.legend_commit": "committed",
   "memory.session_freed": "Freed this session",
   "memory.session_runs": "Runs this session",
   "memory.last_run": "Last run",
@@ -702,5 +700,9 @@
   "memory.auto_risky": "Risky areas unattended",
   "memory.auto_risky_hint": "Let automatic runs and the hotkey use them. Off by default.",
   "memory.confirm_title": "Clean risky areas?",
-  "memory.confirm_text": "Selected: {names}. The PC may freeze briefly and apps may open slower afterwards. No data is lost. You can turn this question off under Safety."
+  "memory.confirm_text": "Selected: {names}. The PC may freeze briefly and apps may open slower afterwards. No data is lost. You can turn this question off under Safety.",
+  "memory.pagefile": "Page file",
+  "memory.legend_pagefile": "page file",
+  "memory.no_pagefile": "turned off",
+  "memory.cache_hint": "The Windows file cache now and its peak size, as in Mem Reduct."
 }
