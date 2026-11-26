@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec: one windowed ``TidyAI.exe``.  Run via build_exe.ps1."""
 
+import os
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
@@ -27,14 +28,32 @@ analysis = Analysis(
     noarchive=False,
 )
 archive = PYZ(analysis.pure)
-exe = EXE(
-    archive,
-    analysis.scripts,
-    analysis.binaries,
-    analysis.datas,
-    [],
-    name="TidyAI",
-    icon=str(SRC / "tidyai" / "ui" / "assets" / "tidyai.ico"),
-    console=False,
-    upx=False,
-)
+# TIDYAI_ONEDIR=1 builds a folder instead of one file: nothing has to be
+# unpacked at every launch, so the application starts much sooner.
+ONEDIR = os.environ.get("TIDYAI_ONEDIR") == "1"
+ICON = str(SRC / "tidyai" / "ui" / "assets" / "tidyai.ico")
+
+if ONEDIR:
+    exe = EXE(
+        archive,
+        analysis.scripts,
+        [],
+        exclude_binaries=True,
+        name="TidyAI",
+        icon=ICON,
+        console=False,
+        upx=False,
+    )
+    COLLECT(exe, analysis.binaries, analysis.datas, name="TidyAI-fast", upx=False)
+else:
+    exe = EXE(
+        archive,
+        analysis.scripts,
+        analysis.binaries,
+        analysis.datas,
+        [],
+        name="TidyAI",
+        icon=ICON,
+        console=False,
+        upx=False,
+    )

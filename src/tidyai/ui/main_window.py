@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from loguru import logger
 from PySide6.QtGui import QColor, QGuiApplication
 from qfluentwidgets import FluentIcon, FluentWindow, NavigationItemPosition, qconfig
 
@@ -16,6 +17,11 @@ from tidyai.ui.pages.dashboard import DashboardPage
 from tidyai.ui.pages.history import HistoryPage
 from tidyai.ui.pages.optimizer import OptimizerPage
 from tidyai.ui.pages.settings import SettingsPage
+from tidyai.ui.shortcuts import (
+    encode_geometry,
+    install_shortcuts,
+    restore_geometry,
+)
 from tidyai.ui.theme import refresh_stylesheet
 
 #: Window width from which the navigation rail shows its labels.
@@ -80,9 +86,31 @@ class MainWindow(FluentWindow):
             "settings": self.settings_page,
             "about": self.about_page,
         }
+        install_shortcuts(self)
+        self._restore_session()
         self.dashboard_page.on_shown()
 
     # ------------------------------------------------------------------
+    def _restore_session(self) -> None:
+        """Reopen where the user left off."""
+        ui = self.services.config.ui
+        if ui.window_geometry:
+            restore_geometry(self, ui.window_geometry)
+        if ui.start_page != "dashboard":
+            self.show_page(ui.start_page)
+
+    def _remember_session(self) -> None:
+        ui = self.services.config.ui
+        current = self.stackedWidget.currentWidget()
+        ui.window_geometry = encode_geometry(self)
+        ui.start_page = next(
+            (name for name, page in self._pages.items() if page is current), "dashboard"
+        )
+        try:
+            self.services.save()
+        except OSError:
+            logger.exception("Could not remember the window position")
+
     def _center_on_screen(self) -> None:
         screen = QGuiApplication.primaryScreen()
         if screen is None:  # pragma: no cover - headless without screen
@@ -151,5 +179,6 @@ class MainWindow(FluentWindow):
                 page.retranslate()
 
     def closeEvent(self, event) -> None:
+        self._remember_session()
         self.services.bus.publish("app.closing")
         super().closeEvent(event)

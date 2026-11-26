@@ -292,6 +292,9 @@ class HistoryPage(Page):
         self.pdf_button.setEnabled(True)
         self.info("error", tr("history.report_failed", error=message))
 
+    def refresh_action(self) -> None:
+        self.refresh()
+
     def retranslate(self) -> None:
         super().retranslate()
         for name in TABS:

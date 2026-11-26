@@ -664,7 +664,7 @@ class CleanerPage(Page):
             if prompt is None:
                 self.info("warning", tr("cleaner.ai_privacy"))
                 return
-            if not confirm_payload(prompt, self.window()):
+            if not confirm_payload(prompt, self.window(), self.services):
                 return
         self._advising = True
         self.ai_button.setEnabled(False)
@@ -844,6 +844,13 @@ class CleanerPage(Page):
         self.preview.setEnabled(not busy)
         for card in self.cards.values():
             card.set_interactive(not busy)
+
+    def refresh_action(self) -> None:
+        self.start_scan()
+
+    def cancel_action(self) -> None:
+        if self._busy:
+            self.cancel_operation()
 
     def retranslate(self) -> None:
         super().retranslate()

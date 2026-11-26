@@ -201,7 +201,7 @@ class AssistantPage(Page):
         language = self.services.config.ui.language
         if self.services.config.llm.always_preview and not advisor.offline:
             prompt = build_chat_prompt(question, context, language=language)
-            if not confirm_payload(prompt, self.window()):
+            if not confirm_payload(prompt, self.window(), self.services):
                 self._set_busy(False)
                 return
         worker = Worker(advisor.ask, question, context, language=language)

@@ -97,3 +97,14 @@ def test_formatters() -> None:
     assert format_duration(65) == "1 min 5 s"
     assert format_duration(3660) == "1 h 1 min"
     assert human_datetime("not-a-date") == "not-a-date"
+
+
+def test_old_settings_stop_asking_before_every_request(store: ConfigStore) -> None:
+    store.path.write_text('{"version": 1, "llm": {"always_preview": true}}', encoding="utf-8")
+    config = store.load()
+    assert config.llm.always_preview is False
+    assert config.version == 2
+    # A choice made after the migration is respected.
+    config.llm.always_preview = True
+    store.save(config)
+    assert store.load().llm.always_preview is True

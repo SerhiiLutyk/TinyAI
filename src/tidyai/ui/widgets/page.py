@@ -106,6 +106,12 @@ class Page(QWidget):
     def on_shown(self) -> None:
         """Hook called every time the page becomes visible."""
 
+    def refresh_action(self) -> None:
+        """``F5``: scan or reload, if the page has something to reload."""
+
+    def cancel_action(self) -> None:
+        """``Esc``: stop a running operation."""
+
     def info(self, level: str, message: str, *, title: str = "") -> None:
         """Toast notification: ``success``, ``info``, ``warning`` or ``error``."""
         factory = {

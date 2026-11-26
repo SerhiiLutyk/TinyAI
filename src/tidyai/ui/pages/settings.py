@@ -448,6 +448,10 @@ class SettingsPage(Page):
         self._persist()
 
     def on_shown(self) -> None:
+        # The preview dialog can switch this off from another page.
+        self._loading = True
+        self.preview_switch.setChecked(self.config.llm.always_preview)
+        self._loading = False
         if self.config.llm.provider == "ollama":
             self.local_card.refresh()
 

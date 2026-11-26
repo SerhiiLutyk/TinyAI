@@ -19,7 +19,7 @@ import psutil
 from tidyai.system.processes import ProcessInfo
 
 _WM_CLOSE = 0x0010
-_SAMPLE_SECONDS = 0.7
+_SAMPLE_SECONDS = 0.4
 #: Windows itself, security software, drivers' helpers and this application.
 PROTECTED: Final[frozenset[str]] = frozenset(
     {

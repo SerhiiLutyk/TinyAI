@@ -6,14 +6,6 @@ import os
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4, landscape
-from reportlab.lib.styles import ParagraphStyle
-from reportlab.lib.units import mm
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFError, TTFont
-from reportlab.platypus import Flowable, Paragraph, SimpleDocTemplate, Spacer, Table
-
 from tidyai.core.i18n import tr
 from tidyai.reports.data import ReportData
 
@@ -22,6 +14,9 @@ _FONTS = (("segoeui.ttf", "segoeuib.ttf"), ("arial.ttf", "arialbd.ttf"))
 
 def _register_fonts() -> tuple[str, str]:
     """Return ``(regular, bold)``; Helvetica has no Cyrillic, so it is last."""
+    from reportlab.pdfbase import pdfmetrics  # noqa: PLC0415
+    from reportlab.pdfbase.ttfonts import TTFError, TTFont  # noqa: PLC0415
+
     folder = Path(os.environ.get("WINDIR") or r"C:\Windows") / "Fonts"
     for regular, bold in _FONTS:
         try:
@@ -34,6 +29,19 @@ def _register_fonts() -> tuple[str, str]:
 
 
 def write_pdf(data: ReportData, path: Path) -> Path:
+    # reportlab is loaded on first use: it would slow every start-up otherwise.
+    from reportlab.lib import colors  # noqa: PLC0415
+    from reportlab.lib.pagesizes import A4, landscape  # noqa: PLC0415
+    from reportlab.lib.styles import ParagraphStyle  # noqa: PLC0415
+    from reportlab.lib.units import mm  # noqa: PLC0415
+    from reportlab.platypus import (  # noqa: PLC0415
+        Flowable,
+        Paragraph,
+        SimpleDocTemplate,
+        Spacer,
+        Table,
+    )
+
     path.parent.mkdir(parents=True, exist_ok=True)
     regular, bold = _register_fonts()
     body = ParagraphStyle("body", fontName=regular, fontSize=9, leading=12)

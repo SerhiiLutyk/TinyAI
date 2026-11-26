@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import cast
 
 import psutil
-from PySide6.QtCore import QSize, Qt, QThreadPool, QTimer
+from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer
+from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFileDialog,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from qfluentwidgets import (
+    Action,
     ComboBox,
     FluentIcon,
     IndeterminateProgressBar,
@@ -32,6 +34,7 @@ from qfluentwidgets import (
     PrimaryPushButton,
     PrimaryToolButton,
     PushButton,
+    RoundMenu,
     SegmentedWidget,
     TransparentToolButton,
     TreeWidget,
@@ -132,8 +135,7 @@ class AnalyzerPage(Page):
         self.target = ComboBox()
         self.target.setMinimumWidth(150)
         self.target.setMaximumWidth(300)
-        for path in default_targets():
-            self.target.addItem(path, userData=path)
+        self._targets_loaded = False
         self.target.currentIndexChanged.connect(lambda _: self._show_capacity())
         toolbar.addWidget(self.target)
         self.browse_button = translated(PushButton(FluentIcon.FOLDER, ""), "analyzer.choose")
@@ -161,8 +163,27 @@ class AnalyzerPage(Page):
         self.progress = IndeterminateProgressBar(start=False)
         self.progress.setVisible(False)
         card.content.addWidget(self.progress)
-        self._show_capacity()
         return card
+
+    def on_shown(self) -> None:
+        self._load_targets()
+
+    def showEvent(self, event: object) -> None:
+        super().showEvent(event)  # type: ignore[arg-type]
+        self._load_targets()
+
+    def _load_targets(self) -> None:
+        """Drives are listed on first use: asking them can wake a sleeping disk."""
+        if self._targets_loaded:
+            return
+        self._targets_loaded = True
+        chosen = self.target.currentData()
+        for path in default_targets():
+            if self.target.findData(path) < 0:
+                self.target.addItem(path, userData=path)
+        if chosen:
+            self.target.setCurrentIndex(self.target.findData(chosen))
+        self._show_capacity()
 
     def _show_capacity(self) -> None:
         path = self.target.currentData()
@@ -252,6 +273,14 @@ class AnalyzerPage(Page):
                 table.setItemDelegateForColumn(2, ShareDelegate(table))
             table.itemSelectionChanged.connect(lambda value=name: self._on_row(value))
             table.itemDoubleClicked.connect(lambda row, _column: self._on_double(row))
+            table.itemActivated.connect(lambda row, _column: self._on_double(row))
+            table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            table.customContextMenuRequested.connect(
+                lambda point, value=table: self._show_menu(value, point)
+            )
+            up = QShortcut(QKeySequence(Qt.Key.Key_Backspace), table)
+            up.setContext(Qt.ShortcutContext.WidgetShortcut)
+            up.activated.connect(self._go_up_later)
             self.tables[name] = table
             self.stack.addWidget(table)
         list_card.content.addWidget(self.stack, 1)
@@ -537,6 +566,54 @@ class AnalyzerPage(Page):
             # Rebuilding the table inside its own signal is unsafe; defer it.
             QTimer.singleShot(0, self, lambda: self.open_folder(node))
 
+    def _go_up_later(self) -> None:
+        QTimer.singleShot(0, self, self.go_up)
+
+    def item_menu(self, node: DiskNode) -> RoundMenu:
+        """Everything that can be done with one file or folder."""
+        menu = RoundMenu(parent=self)
+        self.select(node)
+        if node.is_dir:
+            menu.addAction(
+                Action(
+                    FluentIcon.FOLDER,
+                    tr("analyzer.menu_open"),
+                    triggered=lambda: self._open_later(node),
+                )
+            )
+        menu.addAction(
+            Action(
+                FluentIcon.LINK,
+                tr("common.open_in_explorer"),
+                triggered=self.open_current,
+            )
+        )
+        menu.addAction(
+            Action(
+                FluentIcon.COPY,
+                tr("analyzer.menu_copy"),
+                triggered=lambda: QGuiApplication.clipboard().setText(str(node.path)),
+            )
+        )
+        menu.addSeparator()
+        menu.addAction(
+            Action(
+                FluentIcon.ROBOT,
+                tr("analyzer.q_delete"),
+                triggered=lambda: self.ask(tr("analyzer.q_delete")),
+            )
+        )
+        menu.addAction(
+            Action(FluentIcon.DELETE, tr("analyzer.recycle"), triggered=self.recycle_current)
+        )
+        return menu
+
+    def _show_menu(self, table: TreeWidget, point: QPoint) -> None:
+        row = table.itemAt(point)
+        node = row.data(0, Qt.ItemDataRole.UserRole) if row is not None else None
+        if node is not None:
+            self.item_menu(node).exec(table.viewport().mapToGlobal(point))
+
     # -- inspector ------------------------------------------------------------
     def select(self, node: DiskNode) -> None:
         if node is self.current:
@@ -688,7 +765,7 @@ class AnalyzerPage(Page):
         history = list(self._history())
         if self.services.config.llm.always_preview and not advisor.offline:
             prompt = build_explain_prompt(facts, question, history=history, language=language)
-            if not confirm_payload(prompt, self.window()):
+            if not confirm_payload(prompt, self.window(), self.services):
                 return
         self.input.clear()
         self._asking = True
@@ -721,6 +798,13 @@ class AnalyzerPage(Page):
         self._asking = False
         self._bubble(tr("assistant.error"), mine=False)
         self._update_buttons()
+
+    def refresh_action(self) -> None:
+        self.start_scan()
+
+    def cancel_action(self) -> None:
+        if self._busy:
+            self._cancel_scan()
 
     def retranslate(self) -> None:
         super().retranslate()

@@ -63,7 +63,12 @@ python scripts/seed_demo_data.py
 powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 ```
 
-Результат — `dist\TidyAI.exe`.
+Результат — `dist\TidyAI.exe` (один переносний файл). Версія, що запускається
+швидше (тека `dist\TidyAI-fast`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scriptsuild_exe.ps1 -Fast
+```
 
 ## Перевірка якості
 

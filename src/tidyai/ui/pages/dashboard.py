@@ -499,7 +499,8 @@ class DashboardPage(Page):
         self.tile_uptime.set_value(uptime_text(snapshot.os.uptime_seconds))
 
     def _tick(self) -> None:
-        if self._snapshot is None:
+        # Nothing to measure for while nobody can see the numbers.
+        if self._snapshot is None or self.window().isMinimized():
             return
         self._snapshot = self._collector.refresh_live(self._snapshot)
         self._update_live(self._snapshot)

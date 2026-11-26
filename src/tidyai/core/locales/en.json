@@ -289,7 +289,7 @@
   "settings.send_processes": "Include top processes in the AI request",
   "settings.preview_payload": "Show exactly what is sent to the AI",
   "settings.preview_hint": "Inspect the JSON payload before it leaves your PC.",
-  "settings.always_preview": "Always preview before sending",
+  "settings.always_preview": "Show each request before sending",
   "settings.safety": "Safety",
   "settings.permanent_delete": "Permanently delete instead of Recycle Bin",
   "settings.permanent_warning": "Permanent deletion cannot be undone. You will have to type DELETE to confirm.",
@@ -625,5 +625,9 @@
   "tweak.faster_menus_body": "Sub-menus open without a pause.",
   "tweak.suggestions_off_title": "No Windows tips and ads",
   "tweak.suggestions_off_body": "Removes tips and suggested apps from Windows.",
-  "optimizer.ai_says": "AI:"
+  "optimizer.ai_says": "AI:",
+  "ai.payload_never": "Do not show this window again",
+  "analyzer.menu_open": "Open here",
+  "analyzer.menu_copy": "Copy path",
+  "about.shortcuts": "Keys: Ctrl+1…8 pages · F5 refresh or scan · Esc stop · Backspace folder up"
 }

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from PySide6.QtWidgets import QDialog
 from pytestqt.qtbot import QtBot
 
 import tidyai.ui.pages.history as history_ui
@@ -12,14 +13,17 @@ import tidyai.ui.pages.optimizer as optimizer_ui
 from tests.unit.test_optimizer import RUN, FakePower, FakeRegistry, entry
 from tidyai.actions import OptimizerService, StartupController, TweakController
 from tidyai.ai import AiAdvisor, MockProvider
+from tidyai.ai.plan import build_chat_prompt
 from tidyai.core.config import LLMConfig, PrivacyConfig
 from tidyai.core.container import Services
 from tidyai.core.i18n import configure, tr
 from tidyai.safety import RestorePointResult
 from tidyai.ui.main_window import MainWindow
 from tidyai.ui.pages.dashboard import uptime_text
+from tidyai.ui.shortcuts import restore_geometry, run_on_current
 from tidyai.ui.theme import apply_theme, build_stylesheet
 from tidyai.ui.widgets.dialogs import TypedConfirmDialog
+from tidyai.ui.widgets.payload_dialog import PayloadPreviewDialog, confirm_payload
 
 pytestmark = pytest.mark.ui
 
@@ -175,3 +179,74 @@ def test_layout_adapts_to_the_window(qtbot: QtBot, services: Services) -> None:
     assert settings.search_list.isVisibleTo(settings)
     window.resize(1500, 900)
     qtbot.waitUntil(lambda: window._rail_wide is True, timeout=2000)
+
+
+def test_window_remembers_page_and_size(qtbot: QtBot, services: Services) -> None:
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.setGeometry(60, 60, 1100, 700)
+    window.show()
+    window.show_page("history")
+    window.close()
+    assert services.config.ui.start_page == "history"
+    assert services.config.ui.window_geometry.startswith("60,60,1100,700")
+
+    again = MainWindow(services)
+    qtbot.addWidget(again)
+    assert again.stackedWidget.currentWidget() is again.history_page
+    assert again.width() == 1100
+    assert not restore_geometry(again, "99999,99999,500,500,0")
+    assert not restore_geometry(again, "broken")
+
+
+def test_shortcuts_act_on_the_current_page(
+    qtbot: QtBot, services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.show()
+    called: list[str] = []
+    monkeypatch.setattr(window.history_page, "refresh_action", lambda: called.append("f5"))
+    window.show_page("history")
+    run_on_current(window, "refresh_action")
+    run_on_current(window, "cancel_action")
+    assert called == ["f5"]
+
+
+def test_preview_is_off_and_can_be_dismissed_forever(
+    qtbot: QtBot, services: Services, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert services.config.llm.always_preview is False
+    services.config.llm.always_preview = True
+
+    def accept(dialog: PayloadPreviewDialog) -> int:
+        dialog.never_again.setChecked(True)
+        return int(QDialog.DialogCode.Accepted)
+
+    monkeypatch.setattr(PayloadPreviewDialog, "exec", accept)
+    assert confirm_payload(build_chat_prompt("q", {}), None, services)
+    assert services.config.llm.always_preview is False
+
+
+def test_advisor_is_reused_until_settings_change(services: Services) -> None:
+    first = services.get_advisor()
+    assert services.get_advisor() is first
+    services.config.privacy.max_candidates = 7
+    assert services.get_advisor() is not first
+
+
+def test_disk_item_menu(qtbot: QtBot, services: Services, tmp_path: Path) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "a.log").write_bytes(b"x" * 10)
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_page("analyzer")
+    page = window.analyzer_page
+    page.set_target(str(tmp_path / "data"))
+    page.start_scan()
+    qtbot.waitUntil(lambda: page.scan is not None and not page._busy, timeout=5000)
+    node = page.scan.root.children[0]
+    menu = page.item_menu(node)
+    assert len(menu.menuActions()) == 4
+    assert page.current is node

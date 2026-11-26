@@ -289,7 +289,7 @@
   "settings.send_processes": "Додавати топ-процеси до запиту ШІ",
   "settings.preview_payload": "Показати, що саме надсилається ШІ",
   "settings.preview_hint": "Перегляньте JSON-запит до його відправлення.",
-  "settings.always_preview": "Завжди переглядати перед надсиланням",
+  "settings.always_preview": "Показувати запит перед відправкою",
   "settings.safety": "Безпека",
   "settings.permanent_delete": "Видаляти остаточно замість Кошика",
   "settings.permanent_warning": "Остаточне видалення незворотне. Для підтвердження потрібно ввести DELETE.",
@@ -625,5 +625,9 @@
   "tweak.faster_menus_body": "Вкладені меню відкриваються без паузи.",
   "tweak.suggestions_off_title": "Без порад і реклами Windows",
   "tweak.suggestions_off_body": "Прибирає підказки та пропозиції програм у системі.",
-  "optimizer.ai_says": "ШІ:"
+  "optimizer.ai_says": "ШІ:",
+  "ai.payload_never": "Більше не показувати це вікно",
+  "analyzer.menu_open": "Відкрити тут",
+  "analyzer.menu_copy": "Копіювати шлях",
+  "about.shortcuts": "Клавіші: Ctrl+1…8 — сторінки · F5 — оновити або сканувати · Esc — зупинити · Backspace — теку вгору"
 }

@@ -11,9 +11,10 @@ import json
 
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QPlainTextEdit, QVBoxLayout, QWidget
-from qfluentwidgets import BodyLabel, CaptionLabel, PrimaryPushButton, PushButton
+from qfluentwidgets import BodyLabel, CaptionLabel, CheckBox, PrimaryPushButton, PushButton
 
 from tidyai.ai.prompt import Prompt
+from tidyai.core.container import Services
 from tidyai.core.i18n import tr
 from tidyai.ui.theme import SPACE_S, color, subtle_text
 
@@ -71,6 +72,11 @@ class PayloadPreviewDialog(QDialog):
         self.data_view.setMinimumHeight(220)
         layout.addWidget(self.data_view, 2)
 
+        #: Shown only when the dialog interrupts a request.
+        self.never_again = CheckBox(tr("ai.payload_never"))
+        self.never_again.setVisible(False)
+        layout.addWidget(self.never_again)
+
         buttons = QHBoxLayout()
         buttons.setSpacing(SPACE_S)
         self.copy_button = PushButton(tr("ai.payload_copy"))
@@ -101,10 +107,17 @@ class PayloadPreviewDialog(QDialog):
         return self.prompt.user
 
 
-def confirm_payload(prompt: Prompt, parent: QWidget | None = None) -> bool:
+def confirm_payload(
+    prompt: Prompt, parent: QWidget | None = None, services: Services | None = None
+) -> bool:
     """Show the preview; ``True`` when the user allows the request."""
     dialog = PayloadPreviewDialog(prompt, parent)
+    dialog.never_again.setVisible(services is not None)
     try:
-        return dialog.exec() == QDialog.DialogCode.Accepted
+        allowed = dialog.exec() == QDialog.DialogCode.Accepted
+        if allowed and services is not None and dialog.never_again.isChecked():
+            services.config.llm.always_preview = False
+            services.save()
+        return allowed
     finally:
         dialog.deleteLater()

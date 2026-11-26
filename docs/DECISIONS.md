@@ -247,3 +247,15 @@ dialog.
 
 Closing posts `WM_CLOSE` to visible windows, protected system and security
 processes are excluded, and no AI action can reach it.
+
+## D-036 — The request preview is opt-in
+
+The brief suggested a preview before sending; the project owner found the dialog
+on every request tiresome. It is now off by default (existing settings are
+migrated once), remains available in Settings, and the dialog itself offers "do
+not show again". What is sent is unchanged: anonymised metadata only.
+
+## D-037 — Two executable layouts
+
+The single file stays for portability. `build_exe.ps1 -Fast` builds a folder
+that skips unpacking at every launch.

@@ -438,7 +438,10 @@ class OptimizerPage(Page):
         worker.signals.failed.connect(failed or self._on_failed)
         QThreadPool.globalInstance().start(worker)
 
-    def _gather(self) -> tuple[OptimizerState, SystemSnapshot | None]:
+    def _gather(
+        self, reload: tuple[str, ...] | None = None
+    ) -> tuple[OptimizerState, SystemSnapshot | None]:
+        """Read everything, or just ``reload`` on top of what is already known."""
         collector = self.services.get_collector()
         try:
             snapshot = collector.refresh_live(collector.collect_static())
@@ -446,7 +449,12 @@ class OptimizerPage(Page):
             logger.exception("Hardware facts unavailable")
             snapshot = None
         goal = self.goal_input.text().strip()
-        return self.service.gather(self.mode, snapshot, goal=goal), snapshot
+        if reload is None or self._state is None:
+            return self.service.gather(self.mode, snapshot, goal=goal), snapshot
+        state = self.service.gather(
+            self.mode, snapshot, goal=goal, previous=self._state, reload=reload
+        )
+        return state, snapshot
 
     def _store(self, payload: object) -> OptimizerState:
         state, snapshot = cast(tuple[OptimizerState, SystemSnapshot | None], payload)
@@ -478,7 +486,7 @@ class OptimizerPage(Page):
         language = self.services.config.ui.language
         if self.services.config.llm.always_preview and not advisor.offline:
             prompt = advisor.preview_plan(state.context, language=language)
-            if not confirm_payload(prompt, self.window()):
+            if not confirm_payload(prompt, self.window(), self.services):
                 self._set_busy(False)
                 self._render()
                 return
@@ -513,7 +521,7 @@ class OptimizerPage(Page):
         def run() -> tuple[ApplyReport, object]:
             self.services.capture_baseline()
             report = self.service.apply(state, selected)
-            return report, self._gather()
+            return report, self._gather(("startup", "power"))
 
         self._start(run, self._on_applied)
 
@@ -530,7 +538,9 @@ class OptimizerPage(Page):
         for subject, reason in report.failed:
             self.info("error", f"{subject}: {reason}")
 
-    def _change(self, action: Callable[[], UndoResult], done: str) -> None:
+    def _change(
+        self, action: Callable[[], UndoResult], done: str, reload: tuple[str, ...] = ()
+    ) -> None:
         """Run one switch change, then re-read the real state of the system."""
         if self._busy:
             return
@@ -539,7 +549,7 @@ class OptimizerPage(Page):
         def run() -> tuple[UndoResult, object]:
             self.services.capture_baseline()
             result = action()
-            return result, self._gather()
+            return result, self._gather(reload)
 
         def finished(payload: object) -> None:
             result, gathered = cast(tuple[UndoResult, object], payload)
@@ -564,7 +574,9 @@ class OptimizerPage(Page):
             return
         if enabled and row.action_id is not None:
             action_id = row.action_id
-            self._change(lambda: self.service.undo(action_id), tr("optimizer.changed"))
+            self._change(
+                lambda: self.service.undo(action_id), tr("optimizer.changed"), ("startup",)
+            )
             return
         entry = row.entry
         if enabled or entry is None:
@@ -577,7 +589,7 @@ class OptimizerPage(Page):
             reason = report.failed[0][1] if report.failed else tr("optimizer.blocked")
             return UndoResult.failure(reason)
 
-        self._change(disable, tr("optimizer.changed"))
+        self._change(disable, tr("optimizer.changed"), ("startup",))
 
     def close_process(self, row: ProcessRow) -> None:
         name = row.process.name
@@ -626,7 +638,7 @@ class OptimizerPage(Page):
         language = self.services.config.ui.language
         if self.services.config.llm.always_preview and not advisor.offline:
             prompt = build_explain_prompt(facts, question, language=language)
-            if not confirm_payload(prompt, self.window()):
+            if not confirm_payload(prompt, self.window(), self.services):
                 return
         row.set_waiting(True)
 
@@ -641,6 +653,9 @@ class OptimizerPage(Page):
             finished,
             lambda message: self.info("error", message),
         )
+
+    def refresh_action(self) -> None:
+        self.refresh()
 
     def retranslate(self) -> None:
         super().retranslate()

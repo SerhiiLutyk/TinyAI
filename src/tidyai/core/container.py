@@ -39,6 +39,7 @@ class Services:
     local_server: object | None = None
     analyzer: object | None = None
     app_closer: Callable[[str], int] | None = None
+    _advisor_cache: tuple[tuple[object, ...], AiAdvisor] | None = None
     admin_checker: Callable[[], bool] | None = None
     elevator: Callable[[], bool] | None = None
 
@@ -53,10 +54,26 @@ class Services:
         self.store.save(config)
 
     def get_advisor(self) -> AiAdvisor:
-        """The injected advisor (tests, demos) or one built from settings."""
+        """The injected advisor (tests, demos) or one built from settings.
+
+        The same instance is reused until the settings change, so repeated
+        questions come from its cache and connections stay open.
+        """
         if self.advisor is not None:
             return cast("AiAdvisor", self.advisor)
-        return self.build_advisor()
+        llm = self.config.llm
+        signature = (
+            llm.model_dump_json(),
+            self.config.privacy.model_dump_json(),
+            hash(self.store.get_api_key(llm.provider)),
+        )
+        if self._advisor_cache is None or self._advisor_cache[0] != signature:
+            if self._advisor_cache is not None:
+                close = getattr(self._advisor_cache[1].provider, "close", None)
+                if callable(close):
+                    close()
+            self._advisor_cache = (signature, self.build_advisor())
+        return self._advisor_cache[1]
 
     def get_collector(self) -> SystemInfoCollector:
         if self.collector is None:

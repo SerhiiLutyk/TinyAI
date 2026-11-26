@@ -52,6 +52,10 @@ DEFAULT_BASE_URLS: dict[str, str] = {
 }
 
 
+#: Version 2 turned the request preview off by default.
+CONFIG_VERSION = 2
+
+
 class LLMConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -61,7 +65,7 @@ class LLMConfig(BaseModel):
     timeout_s: float = Field(default=45.0, ge=5.0, le=300.0)
     temperature: float = Field(default=0.2, ge=0.0, le=1.0)
     max_output_tokens: int = Field(default=2048, ge=256, le=16384)
-    always_preview: bool = True
+    always_preview: bool = False
     offline_mode: bool = True
 
     @field_validator("base_url")
@@ -109,6 +113,8 @@ class UIConfig(BaseModel):
     language: LanguageCode = "uk"
     animations: bool = True
     start_page: str = "dashboard"
+    #: ``x,y,width,height,maximised`` from the last session.
+    window_geometry: str = ""
 
     @field_validator("accent_color")
     @classmethod
@@ -126,7 +132,7 @@ class UIConfig(BaseModel):
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    version: int = 1
+    version: int = CONFIG_VERSION
     llm: LLMConfig = Field(default_factory=LLMConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
@@ -262,8 +268,23 @@ class ConfigStore:
         return bool(self.get_api_key(provider))
 
 
+def _migrate(raw: dict[str, Any]) -> dict[str, Any]:
+    """Bring a file written by an older release up to date, once."""
+    version = raw.get("version", 1)
+    if isinstance(version, int) and version >= CONFIG_VERSION:
+        return raw
+    updated = dict(raw)
+    llm = updated.get("llm")
+    if isinstance(llm, dict):
+        # The old default asked before every request.
+        updated["llm"] = {**llm, "always_preview": False}
+    updated["version"] = CONFIG_VERSION
+    return updated
+
+
 def merge_with_defaults(raw: dict[str, Any]) -> AppConfig:
     """Validate a raw mapping, filling missing sections from defaults."""
+    raw = _migrate(raw)
     base = default_config().model_dump(mode="python")
     for section, value in raw.items():
         if section in base and isinstance(base[section], dict) and isinstance(value, dict):

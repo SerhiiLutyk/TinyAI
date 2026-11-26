@@ -35,6 +35,7 @@ class AboutPage(Page):
         right.addWidget(Label("about.built_with", "caption", wrap=True))
         right.addWidget(Label("about.credits", "muted", wrap=True))
         right.addWidget(Label("about.license", "caption"))
+        right.addWidget(Label("about.shortcuts", "caption", wrap=True))
         layout.addLayout(right, 1)
         self.body.addWidget(card)
         promises = QHBoxLayout()

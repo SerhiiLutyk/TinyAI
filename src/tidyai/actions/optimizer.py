@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -42,6 +43,7 @@ from tidyai.system.processes import ProcessInfo, top_processes
 from tidyai.system.startup import StartupEntry, collect_startup_entries
 
 CLEAN_CATEGORY_IDS: tuple[str, ...] = ("temp", "browser", "app", "thumbnails", "crash", "wer")
+ALL_PARTS: tuple[str, ...] = ("startup", "power", "processes")
 EXECUTABLE_TYPES = frozenset(
     {ActionType.DISABLE_STARTUP_ENTRY, ActionType.SET_POWER_PLAN, ActionType.APPLY_TWEAK}
 )
@@ -157,14 +159,28 @@ class OptimizerService:
         snapshot: SystemSnapshot | None = None,
         *,
         goal: str = "",
+        previous: OptimizerState | None = None,
+        reload: Collection[str] = ALL_PARTS,
     ) -> OptimizerState:
-        entries = tuple(self._load_startup())
-        plans = tuple(self.power.list_plans())
-        try:
-            processes = tuple(self._load_processes())
-        except Exception as exc:  # pragma: no cover - driver oddities
-            logger.debug("Process sampling failed: {}", exc)
-            processes = ()
+        """Read the system.  With ``previous``, only the parts in ``reload``.
+
+        The slow reads (startup tasks, processes) run side by side.
+        """
+        wanted = set(ALL_PARTS if previous is None else reload)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            startup_job = pool.submit(self._load_startup) if "startup" in wanted else None
+            power_job = pool.submit(self.power.list_plans) if "power" in wanted else None
+            process_job = pool.submit(self._load_processes) if "processes" in wanted else None
+        old = previous or OptimizerState(PlanContext())
+        entries = old.entries if startup_job is None else tuple(startup_job.result())
+        plans = old.plans if power_job is None else tuple(power_job.result())
+        processes = old.processes
+        if process_job is not None:
+            try:
+                processes = tuple(process_job.result())
+            except Exception as exc:  # pragma: no cover - driver oddities
+                logger.debug("Process sampling failed: {}", exc)
+                processes = ()
         active = next((plan.guid for plan in plans if plan.is_active), "")
         tweaks = self.tweaks.states()
         context = PlanContext(

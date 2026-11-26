@@ -9,6 +9,7 @@ import time
 from contextlib import suppress
 from pathlib import Path
 
+import psutil
 from loguru import logger
 from PySide6.QtCore import QSharedMemory, Qt, QTimer
 from PySide6.QtGui import QGuiApplication
@@ -136,23 +137,20 @@ def main(argv: list[str] | None = None) -> int:
     services = build_services()
     apply_theme(services.config)
 
-    window = MainWindow(services)
+    # The splash covers the real work of building the window and nothing more.
     splash: QSplashScreen | None = None
     if not is_testing():
         splash = QSplashScreen(splash_pixmap())
-        splash.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         splash.show()
         app.processEvents()
-
-    def finish_startup() -> None:
-        window.show()
-        if splash is not None:
-            splash.finish(window)
-
+    window = MainWindow(services)
+    window.show()
     if splash is not None:
-        QTimer.singleShot(700, finish_startup)
-    else:
-        finish_startup()
+        splash.finish(window)
+    logger.info("Window ready after {:.1f} s", time.time() - psutil.Process().create_time())
+    if os.environ.get("TIDYAI_SMOKE") == "1":
+        # Build check: prove the window opens, then leave without user input.
+        QTimer.singleShot(1500, app.quit)
 
     try:
         return app.exec()
