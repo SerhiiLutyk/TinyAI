@@ -67,7 +67,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
 швидше (тека `dist\TidyAI-fast`):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scriptsuild_exe.ps1 -Fast
+powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1 -Fast
 ```
 
 ## Перевірка якості
