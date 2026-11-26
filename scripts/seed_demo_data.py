@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from tidyai.actions import OptimizerService, StartupController, TweakController  # noqa: E402
+from tidyai.actions.uninstall import AppsService  # noqa: E402
 from tidyai.cleaner import (  # noqa: E402
     CleanEnvironment,
     CleanerScanner,
@@ -30,6 +31,7 @@ from tidyai.core.config import ConfigStore, InMemorySecretStore, SafetyConfig  #
 from tidyai.core.container import Services  # noqa: E402
 from tidyai.core.db import Database  # noqa: E402
 from tidyai.safety import RestorePointResult  # noqa: E402
+from tidyai.system.apps import RawEntry  # noqa: E402
 from tidyai.system.memory import MemoryResult, MemoryStats  # noqa: E402
 from tidyai.system.models import (  # noqa: E402
     CPUInfo,
@@ -153,6 +155,42 @@ def demo_memory() -> MemoryStats:
 def demo_clean(regions: Sequence[str], *, elevated: bool) -> MemoryResult:
     after = MemoryStats(32 * _GB, 15 * _GB, 16 * _GB, 2 * _GB, 4 * _GB, 1 * _GB)
     return MemoryResult(demo_memory(), after, done=tuple(regions)[:1])
+
+
+def demo_apps(db: Database) -> AppsService:
+    rows = (
+        ("Blender", "Blender Foundation", "4.2.0", 1450, "20250914"),
+        ("Contoso Photo Studio", "Contoso", "11.3", 2300, "20240302"),
+        ("Fabrikam Web Toolbar", "Fabrikam", "2.0", 45, "20230711"),
+        ("Microsoft Visual C++ 2022 Redistributable (x64)", "Microsoft", "14.40", 20, "20250110"),
+        ("Northwind Games Launcher", "Northwind", "5.8.1", 610, "20260218"),
+        ("VLC media player", "VideoLAN", "3.0.21", 180, "20251203"),
+        ("Example Chipset Driver", "Example Devices", "10.1", 12, "20240620"),
+        ("Tailspin Notes", "Tailspin", "1.4", 95, "20260801"),
+    )
+    entries = [
+        RawEntry(
+            False,
+            name,
+            {
+                "DisplayName": name,
+                "Publisher": publisher,
+                "DisplayVersion": version,
+                "EstimatedSize": size * 1024,
+                "InstallDate": installed,
+                "UninstallString": rf'"C:\Program Files\{publisher}\uninstall.exe"',
+            },
+        )
+        for name, publisher, version, size, installed in rows
+    ]
+    return AppsService(
+        db,
+        reader=lambda: entries,
+        launcher=lambda _command: 0,
+        opener=lambda _uri: None,
+        admin_checker=lambda: False,
+        exists=lambda _path: True,
+    )
 
 
 class DemoRegistry:
@@ -285,6 +323,7 @@ def build_demo_services(work: Path, *, language: str = "uk", theme: str = "dark"
         memory_reader=demo_memory,
         memory_cleaner=demo_clean,
         autostart_registry=DemoRegistry(),
+        apps=demo_apps(db),
         cleaner=cleaner,
     )
     optimizer = OptimizerService(

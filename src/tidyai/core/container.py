@@ -38,6 +38,7 @@ class Services:
     process_loader: Callable[..., Any] | None = None
     local_server: object | None = None
     analyzer: object | None = None
+    apps: object | None = None
     app_closer: Callable[[str], int] | None = None
     memory_reader: Callable[..., Any] | None = None
     memory_cleaner: Callable[..., Any] | None = None

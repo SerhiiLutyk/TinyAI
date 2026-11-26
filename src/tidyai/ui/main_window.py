@@ -13,6 +13,7 @@ from tidyai.ui.icons import app_icon
 from tidyai.ui.memory_monitor import MemoryMonitor
 from tidyai.ui.pages.about import AboutPage
 from tidyai.ui.pages.analyzer import AnalyzerPage
+from tidyai.ui.pages.apps import AppsPage
 from tidyai.ui.pages.assistant import AssistantPage
 from tidyai.ui.pages.cleaner import CleanerPage
 from tidyai.ui.pages.dashboard import DashboardPage
@@ -46,6 +47,7 @@ class MainWindow(FluentWindow):
         self.dashboard_page = DashboardPage(services)
         self.cleaner_page = CleanerPage(services)
         self.analyzer_page = AnalyzerPage(services)
+        self.apps_page = AppsPage(services)
         self.memory_monitor = MemoryMonitor(services, self)
         self.memory_page = MemoryPage(services, self.memory_monitor)
         self.tray: MemoryTray | None = None
@@ -63,6 +65,7 @@ class MainWindow(FluentWindow):
         self.addSubInterface(self.analyzer_page, FluentIcon.PIE_SINGLE, tr("nav.analyzer"))
         self.addSubInterface(self.optimizer_page, FluentIcon.SPEED_HIGH, tr("nav.optimizer"))
         self.addSubInterface(self.memory_page, FluentIcon.TILES, tr("nav.memory"))
+        self.addSubInterface(self.apps_page, FluentIcon.APPLICATION, tr("nav.apps"))
         self.addSubInterface(self.assistant_page, FluentIcon.ROBOT, tr("nav.assistant"))
         self.addSubInterface(self.history_page, FluentIcon.HISTORY, tr("nav.history"))
         self.addSubInterface(self.settings_page, FluentIcon.SETTING, tr("nav.settings"))
@@ -93,6 +96,7 @@ class MainWindow(FluentWindow):
             "analyzer": self.analyzer_page,
             "optimizer": self.optimizer_page,
             "memory": self.memory_page,
+            "apps": self.apps_page,
             "assistant": self.assistant_page,
             "history": self.history_page,
             "settings": self.settings_page,

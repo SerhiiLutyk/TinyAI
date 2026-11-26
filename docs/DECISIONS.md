@@ -285,3 +285,12 @@ The file cache uses the documented `SetSystemFileCacheSize`.
 
 Checked on Windows 11 (build 26200): all eight areas report success with
 administrator rights, working sets also without them.
+
+## D-041 — Uninstalling means starting the program's own uninstaller
+
+TidyAI deletes no program files or registry keys.  The uninstall string comes
+from the registry, so it is parsed rather than given to a shell: script hosts,
+relative and network paths are refused, Windows Installer entries are rebuilt
+from the product code, nothing is silent, and an elevated TidyAI refuses entries
+the user could have written.  Libraries, drivers and Windows parts are blocked
+by rules the assistant cannot relax.

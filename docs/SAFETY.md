@@ -245,3 +245,9 @@ Releasing memory cannot lose data: modified pages are written out before they
 are discarded. It needs two privileges that only an elevated process holds. It
 runs only on a click, the hotkey, the tray menu or the automation the user
 switched on, and each run is audited.
+
+## Programs
+
+The program list is read-only.  An uninstaller starts only after a confirmation
+dialog, is audited, and cannot be undone by TidyAI.  The assistant only returns
+text and a verdict that can be stricter than the rules, never looser.

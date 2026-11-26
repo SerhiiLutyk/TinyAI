@@ -529,6 +529,7 @@ def rule_answer(payload: Mapping[str, Any]) -> dict[str, str]:
 _VERBS: dict[str, tuple[str, str]] = {
     "startup entry": ("вимкнути автозапуск", "disable at start-up"),
     "running program": ("закрити", "close"),
+    "installed program": ("видаляти", "uninstall"),
 }
 
 

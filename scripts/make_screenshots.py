@@ -136,6 +136,14 @@ def main() -> int:
     settle(lambda: not window.memory_monitor.busy)
     grab("memory")
 
+    window.show_page("apps")
+    programs = window.apps_page
+    settle(lambda: programs._loaded)
+    programs.select(programs.visible_apps()[2].id)
+    programs.ask(tr("apps.question"))
+    settle(lambda: not programs._asking)
+    grab("apps")
+
     window.show_page("assistant")
     assistant = window.assistant_page
     assistant.ask(tr("assistant.q_slow"))
