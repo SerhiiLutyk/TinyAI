@@ -33,6 +33,10 @@ _PRIVILEGE_ENABLED = 0x0002
 _ERROR_NOT_ALL_ASSIGNED = 1300
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_QUERY_LIMITED = 0x1000
+_GENERIC_WRITE = 0x40000000
+_SHARE_READ_WRITE = 0x0003
+_OPEN_EXISTING = 3
+_INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 
 @dataclass(frozen=True)
@@ -65,21 +69,25 @@ class Region:
     id: str
     needs_admin: bool = True
     default: bool = False
+    #: May freeze the PC for a moment (Mem Reduct's "freezes" mask).
+    freezes: bool = False
 
 
-#: In the order they are released.  The two that can cause a short stutter
-#: (the whole standby list and the modified list) are off by default.
+#: The order and the defaults follow Mem Reduct.  The two areas it marks as
+#: causing freezes (the modified and the whole standby list) are off by default.
 REGIONS: Final[tuple[Region, ...]] = (
     Region("working_set", needs_admin=False, default=True),
     Region("system_cache", default=True),
-    Region("modified"),
+    Region("volume_cache", default=True),
+    Region("modified", freezes=True),
+    Region("standby", freezes=True),
     Region("standby_low", default=True),
-    Region("standby"),
-    Region("combine"),
-    Region("registry"),
+    Region("registry", default=True),
+    Region("combine", default=True),
 )
 REGION_IDS: Final[tuple[str, ...]] = tuple(region.id for region in REGIONS)
 DEFAULT_REGIONS: Final[tuple[str, ...]] = tuple(item.id for item in REGIONS if item.default)
+RISKY_REGIONS: Final[frozenset[str]] = frozenset(item.id for item in REGIONS if item.freezes)
 
 
 class _MemoryStatus(ctypes.Structure):
@@ -157,7 +165,13 @@ class _Privileges(ctypes.Structure):
 
 
 class _Combine(ctypes.Structure):
-    _fields_ = (("handle", wintypes.HANDLE), ("pages", ctypes.c_size_t))
+    """``MEMORY_COMBINE_INFORMATION_EX``, all zero, as Mem Reduct passes it."""
+
+    _fields_ = (
+        ("handle", wintypes.HANDLE),
+        ("pages", ctypes.c_size_t),
+        ("flags", wintypes.ULONG),
+    )
 
 
 class WindowsMemory:
@@ -178,6 +192,25 @@ class WindowsMemory:
             wintypes.DWORD,
         )
         self._psapi.EmptyWorkingSet.argtypes = (wintypes.HANDLE,)
+        self._kernel32.FindFirstVolumeW.restype = wintypes.HANDLE
+        self._kernel32.FindFirstVolumeW.argtypes = (wintypes.LPWSTR, wintypes.DWORD)
+        self._kernel32.FindNextVolumeW.argtypes = (
+            wintypes.HANDLE,
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+        )
+        self._kernel32.FindVolumeClose.argtypes = (wintypes.HANDLE,)
+        self._kernel32.CreateFileW.restype = wintypes.HANDLE
+        self._kernel32.CreateFileW.argtypes = (
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        )
+        self._kernel32.FlushFileBuffers.argtypes = (wintypes.HANDLE,)
         self._advapi32.OpenProcessToken.argtypes = (
             wintypes.HANDLE,
             wintypes.DWORD,
@@ -231,11 +264,45 @@ class WindowsMemory:
                 self._kernel32.CloseHandle(handle)
         return trimmed
 
+    def volumes(self) -> list[str]:
+        """``\\\\?\\Volume{...}`` names, without the trailing backslash."""
+        name = ctypes.create_unicode_buffer(260)
+        search = self._kernel32.FindFirstVolumeW(name, len(name))
+        if search in (None, _INVALID_HANDLE):
+            return []
+        found: list[str] = []
+        try:
+            while True:
+                found.append(name.value.rstrip("\\"))
+                if not self._kernel32.FindNextVolumeW(search, name, len(name)):
+                    return found
+        finally:
+            self._kernel32.FindVolumeClose(search)
+
+    def flush_volumes(self) -> str | None:
+        """Write every volume's cached file data to disk."""
+        flushed = 0
+        for volume in self.volumes():
+            handle = self._kernel32.CreateFileW(
+                volume, _GENERIC_WRITE, _SHARE_READ_WRITE, None, _OPEN_EXISTING, 0, None
+            )
+            # Empty card readers and the like cannot be opened; that is fine.
+            if handle in (None, _INVALID_HANDLE):
+                continue
+            try:
+                if self._kernel32.FlushFileBuffers(handle):
+                    flushed += 1
+            finally:
+                self._kernel32.CloseHandle(handle)
+        return None if flushed else "no volume could be flushed"
+
     def release(self, region: str, *, elevated: bool) -> str | None:
         if region == "working_set" and not elevated:
             return None if self.trim_processes(psutil.pids()) else "no accessible processes"
         if not elevated:
             return "admin_required"
+        if region == "volume_cache":
+            return self.flush_volumes()
         if region == "system_cache":
             if not self._enable(_QUOTA_PRIVILEGE):
                 return "privilege"

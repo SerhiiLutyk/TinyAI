@@ -49,7 +49,7 @@ class MainWindow(FluentWindow):
         self.memory_monitor = MemoryMonitor(services, self)
         self.memory_page = MemoryPage(services, self.memory_monitor)
         self.tray: MemoryTray | None = None
-        self.hotkey = GlobalHotkey(self.memory_monitor.clean)
+        self.hotkey = GlobalHotkey(lambda: self.memory_monitor.clean("hotkey"))
         self._exiting = False
         self._hotkey_wanted = False
         self.optimizer_page = OptimizerPage(services)
@@ -245,7 +245,9 @@ class MainWindow(FluentWindow):
 
     def is_busy(self) -> bool:
         """True while any page is scanning or changing something."""
-        return any(getattr(page, "_busy", False) for page in self._pages.values())
+        return self.memory_monitor.busy or any(
+            getattr(page, "_busy", False) for page in self._pages.values()
+        )
 
     def retranslate(self) -> None:
         if self.tray is not None:

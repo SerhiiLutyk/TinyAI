@@ -27,7 +27,7 @@ HOTKEY_TEXT = "Ctrl+Alt+M"
 def level_color(percent: float) -> str:
     if percent >= 90:
         return RISK_COLORS["keep"]
-    return RISK_COLORS["review"] if percent >= 75 else RISK_COLORS["safe"]
+    return RISK_COLORS["review"] if percent >= 70 else RISK_COLORS["safe"]
 
 
 def percent_icon(percent: float) -> QIcon:
@@ -54,7 +54,7 @@ class MemoryTray(QSystemTrayIcon):
         self,
         *,
         on_open: Callable[[], None],
-        on_clean: Callable[[], None],
+        on_clean: Callable[[], object],
         on_exit: Callable[[], None],
         parent: object = None,
     ) -> None:

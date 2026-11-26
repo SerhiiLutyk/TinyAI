@@ -12,10 +12,13 @@ from pytestqt.qtbot import QtBot
 
 from tests.unit.test_optimizer import FakeRegistry
 from tidyai.actions.autostart import Autostart, launch_command
+from tidyai.core.config import MemoryConfig
 from tidyai.core.container import Services
+from tidyai.core.elevation import relaunch_command
 from tidyai.system.memory import (
     DEFAULT_REGIONS,
     REGION_IDS,
+    RISKY_REGIONS,
     MemoryResult,
     MemoryStats,
     WindowsMemory,
@@ -82,6 +85,8 @@ def test_regions_run_in_order_and_failures_are_reported() -> None:
     assert "standby" in result.done
     assert result.freed == 0
     assert "standby" not in DEFAULT_REGIONS and "modified" not in DEFAULT_REGIONS
+    assert {"standby", "modified"} == RISKY_REGIONS
+    assert tuple(MemoryConfig().regions) == DEFAULT_REGIONS
 
 
 def test_real_api_trims_only_the_given_process() -> None:
@@ -161,6 +166,64 @@ def test_cleaner_failure_is_reported(qtbot: QtBot, services: Services) -> None:
     monitor.failed.connect(messages.append)
     monitor.clean()
     qtbot.waitUntil(lambda: bool(messages) and not monitor.busy, timeout=3000)
+
+
+def test_unattended_runs_skip_freezing_areas(qtbot: QtBot, services: Services) -> None:
+    monitor = monitor_with(services, 50, [0.0])
+    services.config.memory.regions = list(REGION_IDS)
+    assert not RISKY_REGIONS & set(monitor.regions_for("auto"))
+    assert not RISKY_REGIONS & set(monitor.regions_for("hotkey"))
+    assert set(monitor.regions_for("manual")) == set(REGION_IDS)
+    services.config.memory.auto_risky = True
+    assert set(monitor.regions_for("auto")) == set(REGION_IDS)
+    services.config.memory.auto_risky = False
+    services.config.memory.regions = ["standby"]
+    services.config.memory.auto_threshold = True
+    monitor.stats = stats(99)
+    assert not monitor.due() and not monitor.clean("hotkey")
+
+
+def test_risky_manual_run_needs_a_yes(qtbot: QtBot, services: Services) -> None:
+    monitor = monitor_with(services, 50, [0.0])
+    monitor.elevated = True
+    services.config.memory.regions = ["working_set", "standby"]
+    asked: list[list[str]] = []
+
+    def refuse(regions: list[str]) -> bool:
+        asked.append(regions)
+        assert not monitor.clean()  # no second run behind the open question
+        return False
+
+    monitor.confirm = refuse
+    assert not monitor.clean() and not monitor.busy
+    assert asked == [["standby"]]
+    monitor.confirm = lambda _regions: True
+    assert monitor.clean()
+    qtbot.waitUntil(lambda: not monitor.busy, timeout=3000)
+    services.config.memory.confirm_risky = False
+    monitor.confirm = refuse
+    assert monitor.clean()
+    qtbot.waitUntil(lambda: not monitor.busy, timeout=3000)
+    assert len(asked) == 1
+
+
+def test_admin_restart_drops_the_tray_flag() -> None:
+    _, parameters = relaunch_command(["x", "--tray"], frozen=True, executable="T.exe")
+    assert "--tray" not in parameters
+
+
+def test_volumes_are_listed() -> None:
+    """Listing only: nothing is opened or flushed."""
+    names = WindowsMemory().volumes()
+    assert names and all(name.startswith("\\\\?\\Volume{") for name in names)
+    assert not any(name.endswith("\\") for name in names)
+
+
+def test_privileges_follow_what_the_token_holds() -> None:
+    api = WindowsMemory()
+    # Every user token holds this one; a made-up name is never granted.
+    assert api._enable("SeChangeNotifyPrivilege")
+    assert not api._enable("SeNoSuchPrivilege")
 
 
 # -- background integration ---------------------------------------------------------
@@ -247,6 +310,20 @@ def test_memory_page(qtbot: QtBot, services: Services, monkeypatch: pytest.Monke
     assert services.config.memory.regions == ["working_set"]
     page.threshold_switch.setChecked(True)
     assert page.threshold_spin.isEnabled()
+    page.apply_preset(REGION_IDS)
+    assert services.config.memory.regions == list(REGION_IDS)
+    page.apply_preset(DEFAULT_REGIONS)
+    assert services.config.memory.regions == list(DEFAULT_REGIONS)
+    monkeypatch.setattr(
+        "tidyai.ui.pages.memory.MessageBox",
+        lambda *_: type("Box", (), {"exec": lambda _self: 1})(),
+    )
+    assert page.confirm_risky(["standby"])
+    for width in (900, 1700):
+        window.resize(width, 900)
+        qtbot.wait(20)
+        page.chart.grab()
+    assert page.freed_tile.value_label.text() == "10.0 GB"
 
     page.autostart_switch.setChecked(True)
     assert page.autostart.enabled() and window.tray is not None

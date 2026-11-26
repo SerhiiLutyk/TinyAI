@@ -29,7 +29,8 @@ def relaunch_command(
 ) -> tuple[str, str]:
     """``(program, parameters)`` that start this application again."""
     arguments = list(sys.argv if argv is None else argv)[1:]
-    arguments = [item for item in arguments if item != RESTART_FLAG]
+    # The user asked for this window, so an autostarted copy must not stay hidden.
+    arguments = [item for item in arguments if item not in (RESTART_FLAG, "--tray")]
     is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
     program = executable or sys.executable
     prefix = [] if is_frozen else ["-m", "tidyai"]

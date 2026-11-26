@@ -14,7 +14,13 @@ from PySide6.QtCore import QObject, QThreadPool, QTimer, Signal
 
 from tidyai.core.container import Services
 from tidyai.safety import is_admin
-from tidyai.system.memory import MemoryResult, MemoryStats, clean_memory, read_memory
+from tidyai.system.memory import (
+    RISKY_REGIONS,
+    MemoryResult,
+    MemoryStats,
+    clean_memory,
+    read_memory,
+)
 from tidyai.ui.widgets.workers import Worker
 
 INTERVAL_MS = 2000
@@ -43,6 +49,9 @@ class MemoryMonitor(QObject):
         self.stats = MemoryStats()
         self.busy = False
         self.last_result: MemoryResult | None = None
+        #: Asks the user about risky areas; the page provides the dialog.
+        self.confirm: Callable[[list[str]], bool] = lambda _regions: False
+        self._asking = False
         #: Start of the periodic countdown, and of the cooldown after a cleanup.
         self._period_start = clock()
         self._last_clean: float | None = None
@@ -59,11 +68,11 @@ class MemoryMonitor(QObject):
         self.stats = self._reader()
         self.updated.emit(self.stats)
         if self.due():
-            self.clean(automatic=True)
+            self.clean("auto")
 
     def due(self) -> bool:
         """Is an automatic cleanup wanted right now?"""
-        if self.busy:
+        if self.busy or self._asking or not self.regions_for("auto"):
             return False
         config = self.services.config.memory
         now = self._clock()
@@ -73,13 +82,35 @@ class MemoryMonitor(QObject):
             return False
         return self._last_clean is None or now - self._last_clean >= THRESHOLD_COOLDOWN_S
 
-    def clean(self, *, automatic: bool = False) -> None:
-        if self.busy:
-            return
+    def regions_for(self, source: str) -> tuple[str, ...]:
+        """The chosen areas; unattended runs leave out the ones that freeze."""
+        config = self.services.config.memory
+        unattended = source != "manual" and not config.auto_risky
+        return tuple(
+            region for region in config.regions if not (unattended and region in RISKY_REGIONS)
+        )
+
+    def _agreed(self, regions: tuple[str, ...]) -> bool:
+        # Without administrator rights those areas are skipped anyway.
+        risky = [region for region in regions if region in RISKY_REGIONS]
+        if not (risky and self.elevated and self.services.config.memory.confirm_risky):
+            return True
+        self._asking = True
+        try:
+            return self.confirm(risky)
+        finally:
+            self._asking = False
+
+    def clean(self, source: str = "manual") -> bool:
+        """Start a run: ``manual``, ``hotkey`` or ``auto``.  ``False`` if not."""
+        if self.busy or self._asking:
+            return False
+        regions = self.regions_for(source)
+        if not regions or (source == "manual" and not self._agreed(regions)):
+            return False
         self.busy = True
-        self._automatic = automatic
+        self._automatic = source == "auto"
         self._period_start = self._last_clean = self._clock()
-        regions = tuple(self.services.config.memory.regions)
         cleaner = self.services.memory_cleaner or clean_memory
         elevated = self.elevated
 
@@ -91,6 +122,7 @@ class MemoryMonitor(QObject):
         worker.signals.finished.connect(self._finished)
         worker.signals.failed.connect(self._failed)
         QThreadPool.globalInstance().start(worker)
+        return True
 
     def _finished(self, payload: object) -> None:
         result = cast(MemoryResult, payload)

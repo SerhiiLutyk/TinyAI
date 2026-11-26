@@ -133,8 +133,19 @@ class MemoryConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     regions: list[str] = Field(
-        default_factory=lambda: ["working_set", "system_cache", "standby_low"]
+        default_factory=lambda: [
+            "working_set",
+            "system_cache",
+            "volume_cache",
+            "standby_low",
+            "registry",
+            "combine",
+        ]
     )
+    #: Ask before a manual run that includes areas which can freeze the PC.
+    confirm_risky: bool = True
+    #: Let automatic runs and the hotkey use those areas too.
+    auto_risky: bool = False
     auto_threshold: bool = False
     threshold_percent: int = Field(default=90, ge=50, le=99)
     auto_interval: bool = False

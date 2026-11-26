@@ -273,3 +273,15 @@ to any of it.
 
 Tray icon, close to tray, hotkey and start with Windows are all off until the
 user turns them on. Autostart is one `HKCU` Run value and never elevated.
+
+## D-040 — Safety rules checked against the Mem Reduct source
+
+Taken from it: the area order and default set, the all-zero extended structure
+for combining pages, the "freezes" areas being excluded from automatic runs, and
+a confirmation for manual runs.  Different on purpose: the threshold cooldown is
+5 minutes instead of 30 seconds, the question appears only for risky areas, and
+without administrator rights the user's own working sets can still be trimmed.
+The file cache uses the documented `SetSystemFileCacheSize`.
+
+Checked on Windows 11 (build 26200): all eight areas report success with
+administrator rights, working sets also without them.
