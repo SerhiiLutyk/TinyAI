@@ -4,17 +4,20 @@ from __future__ import annotations
 
 from loguru import logger
 from PySide6.QtGui import QColor, QGuiApplication
+from PySide6.QtWidgets import QApplication
 from qfluentwidgets import FluentIcon, FluentWindow, NavigationItemPosition, qconfig
 
 from tidyai.core.container import Services
 from tidyai.core.i18n import tr
 from tidyai.ui.icons import app_icon
+from tidyai.ui.memory_monitor import MemoryMonitor
 from tidyai.ui.pages.about import AboutPage
 from tidyai.ui.pages.analyzer import AnalyzerPage
 from tidyai.ui.pages.assistant import AssistantPage
 from tidyai.ui.pages.cleaner import CleanerPage
 from tidyai.ui.pages.dashboard import DashboardPage
 from tidyai.ui.pages.history import HistoryPage
+from tidyai.ui.pages.memory import MemoryPage
 from tidyai.ui.pages.optimizer import OptimizerPage
 from tidyai.ui.pages.settings import SettingsPage
 from tidyai.ui.shortcuts import (
@@ -23,6 +26,7 @@ from tidyai.ui.shortcuts import (
     restore_geometry,
 )
 from tidyai.ui.theme import refresh_stylesheet
+from tidyai.ui.tray import GlobalHotkey, MemoryTray
 
 #: Window width from which the navigation rail shows its labels.
 WIDE_WINDOW = 1180
@@ -42,6 +46,12 @@ class MainWindow(FluentWindow):
         self.dashboard_page = DashboardPage(services)
         self.cleaner_page = CleanerPage(services)
         self.analyzer_page = AnalyzerPage(services)
+        self.memory_monitor = MemoryMonitor(services, self)
+        self.memory_page = MemoryPage(services, self.memory_monitor)
+        self.tray: MemoryTray | None = None
+        self.hotkey = GlobalHotkey(self.memory_monitor.clean)
+        self._exiting = False
+        self._hotkey_wanted = False
         self.optimizer_page = OptimizerPage(services)
         self.assistant_page = AssistantPage(services)
         self.history_page = HistoryPage(services)
@@ -52,6 +62,7 @@ class MainWindow(FluentWindow):
         self.addSubInterface(self.cleaner_page, FluentIcon.BROOM, tr("nav.cleaner"))
         self.addSubInterface(self.analyzer_page, FluentIcon.PIE_SINGLE, tr("nav.analyzer"))
         self.addSubInterface(self.optimizer_page, FluentIcon.SPEED_HIGH, tr("nav.optimizer"))
+        self.addSubInterface(self.memory_page, FluentIcon.TILES, tr("nav.memory"))
         self.addSubInterface(self.assistant_page, FluentIcon.ROBOT, tr("nav.assistant"))
         self.addSubInterface(self.history_page, FluentIcon.HISTORY, tr("nav.history"))
         self.addSubInterface(self.settings_page, FluentIcon.SETTING, tr("nav.settings"))
@@ -81,16 +92,82 @@ class MainWindow(FluentWindow):
             "cleaner": self.cleaner_page,
             "analyzer": self.analyzer_page,
             "optimizer": self.optimizer_page,
+            "memory": self.memory_page,
             "assistant": self.assistant_page,
             "history": self.history_page,
             "settings": self.settings_page,
             "about": self.about_page,
         }
         install_shortcuts(self)
+        self.memory_page.on_integration_changed = self.apply_background_settings
+        self.memory_monitor.updated.connect(self._on_memory)
+        self.memory_monitor.cleaned.connect(self._on_memory_cleaned)
+        self.apply_background_settings()
+        self.memory_monitor.start()
         self._restore_session()
         self.dashboard_page.on_shown()
 
     # ------------------------------------------------------------------
+    # -- background: tray icon and hotkey ---------------------------------
+    def apply_background_settings(self) -> None:
+        config = self.services.config.memory
+        if config.tray_icon:
+            self.ensure_tray()
+        elif self.tray is not None:
+            self.tray.hide()
+            self.tray.deleteLater()
+            self.tray = None
+        newly_wanted = config.hotkey and not self._hotkey_wanted
+        self._hotkey_wanted = config.hotkey
+        # Say it once, not after every other setting that is changed.
+        if not self.hotkey.set_enabled(config.hotkey) and newly_wanted:
+            self.memory_page.info("warning", tr("memory.hotkey_taken"))
+
+    def ensure_tray(self) -> bool:
+        """Show the notification-area icon; ``False`` if there is no such area."""
+        if self.tray is None:
+            if not MemoryTray.isSystemTrayAvailable():
+                return False
+            self.tray = MemoryTray(
+                on_open=self.bring_to_front,
+                on_clean=self.memory_monitor.clean,
+                on_exit=self.exit_application,
+                parent=self,
+            )
+            self.tray.show_stats(self.memory_monitor.stats)
+        self.tray.show()
+        return True
+
+    def bring_to_front(self) -> None:
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def allow_exit(self) -> None:
+        """The next close really ends the program, even with close-to-tray on."""
+        self._exiting = True
+
+    def exit_application(self) -> None:
+        if self.is_busy():
+            self.bring_to_front()
+            return
+        self.allow_exit()
+        self.close()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _on_memory(self, stats: object) -> None:
+        if self.tray is not None:
+            self.tray.show_stats(stats)  # type: ignore[arg-type]
+
+    def _on_memory_cleaned(self, result: object, automatic: bool) -> None:
+        hidden = not self.isVisible() or self.isMinimized()
+        if self.tray is not None and self.services.config.memory.notify and (automatic or hidden):
+            self.tray.showMessage("TidyAI", self.memory_page.describe(result))  # type: ignore[arg-type]
+
     def _restore_session(self) -> None:
         """Reopen where the user left off."""
         ui = self.services.config.ui
@@ -171,6 +248,8 @@ class MainWindow(FluentWindow):
         return any(getattr(page, "_busy", False) for page in self._pages.values())
 
     def retranslate(self) -> None:
+        if self.tray is not None:
+            self.tray.retranslate()
         for name, page in self._pages.items():
             item = self.navigationInterface.widget(page.objectName())
             if item is not None:
@@ -180,5 +259,19 @@ class MainWindow(FluentWindow):
 
     def closeEvent(self, event) -> None:
         self._remember_session()
+        stay = (
+            not self._exiting
+            and self.tray is not None
+            and self.tray.isVisible()
+            and self.services.config.memory.close_to_tray
+        )
+        if stay:
+            event.ignore()
+            self.hide()
+            return
+        self.hotkey.set_enabled(False)
+        self.memory_monitor.timer.stop()
+        if self.tray is not None:
+            self.tray.hide()
         self.services.bus.publish("app.closing")
         super().closeEvent(event)

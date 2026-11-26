@@ -16,6 +16,7 @@ PAGE_ORDER = (
     "cleaner",
     "analyzer",
     "optimizer",
+    "memory",
     "assistant",
     "history",
     "settings",
@@ -24,7 +25,7 @@ PAGE_ORDER = (
 
 
 def install_shortcuts(window: MainWindow) -> None:
-    """``Ctrl+1…8`` switch pages, ``F5`` refreshes, ``Esc`` cancels."""
+    """``Ctrl+1…9`` switch pages, ``F5`` refreshes, ``Esc`` cancels."""
     for number, name in enumerate(PAGE_ORDER, start=1):
         shortcut = QShortcut(QKeySequence(f"Ctrl+{number}"), window)
         shortcut.activated.connect(lambda page=name: window.show_page(page))

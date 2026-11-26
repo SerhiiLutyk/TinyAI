@@ -238,3 +238,10 @@ would have more reach, so elevation is never automatic.
 | `apply_tweak` | id from the built-in catalogue; HKCU only | previous value or absence restored |
 | Startup switch | same validator as the AI action | stored original |
 | Close application | user click only; protected list; `WM_CLOSE` | the app decides whether to close |
+
+## Memory release
+
+Releasing memory cannot lose data: modified pages are written out before they
+are discarded. It needs two privileges that only an elevated process holds. It
+runs only on a click, the hotkey, the tray menu or the automation the user
+switched on, and each run is audited.

@@ -44,6 +44,9 @@ class AdminButton(QWidget):
             MessageBox(tr("admin.request"), tr("admin.refused"), window).exec()
             return
         # The elevated copy waits until this one is gone.
+        allow_exit = getattr(window, "allow_exit", None)
+        if callable(allow_exit):
+            allow_exit()
         window.close()
         app = QApplication.instance()
         if app is not None and self.services.elevator is None:

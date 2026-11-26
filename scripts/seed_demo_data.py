@@ -30,6 +30,7 @@ from tidyai.core.config import ConfigStore, InMemorySecretStore, SafetyConfig  #
 from tidyai.core.container import Services  # noqa: E402
 from tidyai.core.db import Database  # noqa: E402
 from tidyai.safety import RestorePointResult  # noqa: E402
+from tidyai.system.memory import MemoryResult, MemoryStats  # noqa: E402
 from tidyai.system.models import (  # noqa: E402
     CPUInfo,
     DiskInfo,
@@ -136,6 +137,21 @@ def demo_startup(**_: object) -> list[StartupEntry]:
 def demo_processes(limit: int = 8) -> list[ProcessInfo]:
     rows = (("browser.exe", 2400), ("steam.exe", 640), ("discord.exe", 510), ("code.exe", 480))
     return [ProcessInfo(name=name, ram_mb=ram) for name, ram in rows[:limit]]
+
+
+def demo_memory() -> MemoryStats:
+    return MemoryStats(
+        total=32 * _GB,
+        used=19 * _GB,
+        commit_total=40 * _GB,
+        commit_used=24 * _GB,
+        cache=7 * _GB,
+    )
+
+
+def demo_clean(regions: Sequence[str], *, elevated: bool) -> MemoryResult:
+    after = MemoryStats(32 * _GB, 15 * _GB, 40 * _GB, 22 * _GB, 3 * _GB)
+    return MemoryResult(demo_memory(), after, done=tuple(regions)[:1])
 
 
 class DemoRegistry:
@@ -265,6 +281,9 @@ def build_demo_services(work: Path, *, language: str = "uk", theme: str = "dark"
         collector=DemoCollector(),
         startup_loader=demo_startup,
         process_loader=demo_processes,
+        memory_reader=demo_memory,
+        memory_cleaner=demo_clean,
+        autostart_registry=DemoRegistry(),
         cleaner=cleaner,
     )
     optimizer = OptimizerService(

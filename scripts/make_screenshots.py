@@ -131,6 +131,11 @@ def main() -> int:
         grab(f"optimizer_{section}")
     optimizer.show_section("overview")
 
+    window.show_page("memory")
+    window.memory_page.clean_now()
+    settle(lambda: not window.memory_monitor.busy)
+    grab("memory")
+
     window.show_page("assistant")
     assistant = window.assistant_page
     assistant.ask(tr("assistant.q_slow"))

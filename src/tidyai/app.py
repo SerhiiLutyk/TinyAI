@@ -16,6 +16,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox, QSplashScreen
 
 from tidyai import __version__
+from tidyai.actions.autostart import TRAY_FLAG
 from tidyai.core import paths
 from tidyai.core.config import ConfigStore
 from tidyai.core.container import Services
@@ -25,6 +26,7 @@ from tidyai.core.i18n import configure, tr
 from tidyai.core.logging import setup_logging
 from tidyai.ui.icons import app_icon, splash_pixmap
 from tidyai.ui.main_window import MainWindow
+from tidyai.ui.single_instance import ask_to_show, listen_for_show
 from tidyai.ui.theme import apply_theme, preferred_font
 
 APP_ORG = "TidyAI"
@@ -127,6 +129,8 @@ def main(argv: list[str] | None = None) -> int:
     guard = SingleInstanceGuard()
     restarting = RESTART_FLAG in (sys.argv if argv is None else argv)
     if not is_testing() and not acquire_instance(guard, wait_s=15.0 if restarting else 0.0):
+        if ask_to_show():
+            return 0
         QMessageBox.information(
             None,
             "TidyAI",
@@ -138,13 +142,23 @@ def main(argv: list[str] | None = None) -> int:
     apply_theme(services.config)
 
     # The splash covers the real work of building the window and nothing more.
+    in_tray = TRAY_FLAG in (sys.argv if argv is None else argv)
     splash: QSplashScreen | None = None
-    if not is_testing():
+    if not is_testing() and not in_tray:
         splash = QSplashScreen(splash_pixmap())
         splash.show()
         app.processEvents()
     window = MainWindow(services)
-    window.show()
+    # Started with Windows: stay out of the way, behind the tray icon.
+    if not (in_tray and window.ensure_tray()):
+        window.show()
+    # Hiding the last window must not end a program that lives in the tray.
+    app.setQuitOnLastWindowClosed(False)
+    app.lastWindowClosed.connect(
+        lambda: app.quit() if window.tray is None or not window.tray.isVisible() else None
+    )
+    if not is_testing():
+        listen_for_show(window, window.bring_to_front)
     if splash is not None:
         splash.finish(window)
     logger.info("Window ready after {:.1f} s", time.time() - psutil.Process().create_time())

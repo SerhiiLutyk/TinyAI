@@ -259,3 +259,17 @@ not show again". What is sent is unchanged: anonymised metadata only.
 
 The single file stays for portability. `build_exe.ps1 -Fast` builds a folder
 that skips unpacking at every launch.
+
+## D-038 — Memory release uses the same calls as Mem Reduct
+
+Working sets, system file cache and the memory lists are released through
+`EmptyWorkingSet`, `SetSystemFileCacheSize` and `NtSetSystemInformation`. The
+last of these is not a documented API, so it may change between Windows
+versions; a failure is reported per area and never raised. The aggressive areas
+are off by default, automatic cleaning has a cooldown, and the AI has no access
+to any of it.
+
+## D-039 — Background features are opt-in
+
+Tray icon, close to tray, hotkey and start with Windows are all off until the
+user turns them on. Autostart is one `HKCU` Run value and never elevated.

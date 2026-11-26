@@ -129,6 +129,22 @@ class UIConfig(BaseModel):
         return text.upper()
 
 
+class MemoryConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    regions: list[str] = Field(
+        default_factory=lambda: ["working_set", "system_cache", "standby_low"]
+    )
+    auto_threshold: bool = False
+    threshold_percent: int = Field(default=90, ge=50, le=99)
+    auto_interval: bool = False
+    interval_minutes: int = Field(default=30, ge=5, le=720)
+    tray_icon: bool = False
+    close_to_tray: bool = False
+    notify: bool = True
+    hotkey: bool = False
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -138,6 +154,7 @@ class AppConfig(BaseModel):
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     scan: ScanConfig = Field(default_factory=ScanConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
 
 
 class SecretStore(Protocol):
