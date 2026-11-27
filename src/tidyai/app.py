@@ -11,62 +11,33 @@ from pathlib import Path
 
 import psutil
 from loguru import logger
-from PySide6.QtCore import QSharedMemory, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QMessageBox, QSplashScreen
 
 from tidyai import __version__
-from tidyai.actions.autostart import TRAY_FLAG
 from tidyai.core import paths
-from tidyai.core.config import ConfigStore
-from tidyai.core.container import Services
-from tidyai.core.db import Database
-from tidyai.core.elevation import RESTART_FLAG
-from tidyai.core.i18n import configure, tr
-from tidyai.core.logging import setup_logging
+from tidyai.core.container import build_services
+from tidyai.core.elevation import RESTART_FLAG, elevate_at_start
+from tidyai.core.i18n import tr
+from tidyai.core.logging import log_own_memory, setup_logging
 from tidyai.ui.icons import app_icon, splash_pixmap
 from tidyai.ui.main_window import MainWindow
-from tidyai.ui.single_instance import ask_to_show, listen_for_show
+from tidyai.ui.single_instance import (
+    SingleInstanceGuard,
+    acquire_instance,
+    ask_to_show,
+    listen_for_show,
+)
 from tidyai.ui.theme import apply_theme, preferred_font
 
 APP_ORG = "TidyAI"
 APP_DOMAIN = "tidyai.local"
-_SINGLE_INSTANCE_KEY = "TidyAI-single-instance-v1"
 _FAULT_FILE: object | None = None
 
 
 def is_testing() -> bool:
     return os.environ.get("TIDYAI_TESTING") == "1"
-
-
-class SingleInstanceGuard:
-    """Prevents two copies from mutating the same database concurrently."""
-
-    def __init__(self, key: str = _SINGLE_INSTANCE_KEY) -> None:
-        self._memory = QSharedMemory(key)
-        self._held = False
-
-    def acquire(self) -> bool:
-        if self._memory.attach():
-            self._memory.detach()
-            return False
-        self._held = self._memory.create(1)
-        return self._held
-
-    def release(self) -> None:
-        if self._held and self._memory.isAttached():
-            self._memory.detach()
-        self._held = False
-
-
-def acquire_instance(guard: SingleInstanceGuard, *, wait_s: float = 0.0) -> bool:
-    """Take the single-instance lock, optionally waiting for a closing copy."""
-    deadline = time.monotonic() + wait_s
-    while not guard.acquire():
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.25)
-    return True
 
 
 def install_crash_handler(log_directory: Path | None = None) -> None:
@@ -109,15 +80,6 @@ def create_application(argv: list[str] | None = None) -> QApplication:
     return app
 
 
-def build_services() -> Services:
-    paths.ensure_dirs()
-    store = ConfigStore()
-    config = store.load()
-    configure(config.ui.language)
-    database = Database()
-    return Services(store=store, db=database)
-
-
 def main(argv: list[str] | None = None) -> int:
     paths.ensure_dirs()
     log_path = setup_logging(debug=os.environ.get("TIDYAI_DEBUG") == "1")
@@ -141,17 +103,18 @@ def main(argv: list[str] | None = None) -> int:
     services = build_services()
     apply_theme(services.config)
 
+    if not is_testing() and elevate_at_start(
+        services.config.memory.start_elevated, sys.argv if argv is None else argv
+    ):
+        return 0
     # The splash covers the real work of building the window and nothing more.
-    in_tray = TRAY_FLAG in (sys.argv if argv is None else argv)
     splash: QSplashScreen | None = None
-    if not is_testing() and not in_tray:
+    if not is_testing():
         splash = QSplashScreen(splash_pixmap())
         splash.show()
         app.processEvents()
     window = MainWindow(services)
-    # Started with Windows: stay out of the way, behind the tray icon.
-    if not (in_tray and window.ensure_tray()):
-        window.show()
+    window.show()
     # Hiding the last window must not end a program that lives in the tray.
     app.setQuitOnLastWindowClosed(False)
     app.lastWindowClosed.connect(
@@ -162,9 +125,16 @@ def main(argv: list[str] | None = None) -> int:
     if splash is not None:
         splash.finish(window)
     logger.info("Window ready after {:.1f} s", time.time() - psutil.Process().create_time())
-    if os.environ.get("TIDYAI_SMOKE") == "1":
+    if smoke := os.environ.get("TIDYAI_SMOKE"):
         # Build check: prove the window opens, then leave without user input.
-        QTimer.singleShot(1500, app.quit)
+        def finish() -> None:
+            log_own_memory("Window")
+            if smoke == "switch":
+                window.to_tray()  # also proves that the tray mode starts from here
+            else:
+                app.quit()
+
+        QTimer.singleShot(2500, finish)
 
     try:
         return app.exec()

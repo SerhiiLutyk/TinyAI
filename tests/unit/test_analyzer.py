@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
-from PySide6.QtWidgets import QBoxLayout
+from PySide6.QtCore import Qt
 from pytestqt.qtbot import QtBot
 
 import tidyai.ui.pages.analyzer as analyzer_ui
@@ -204,6 +204,18 @@ def test_recycle_only_what_the_rules_allow(db: Database, home: Path) -> None:
         assert not check.allowed, names
     assert len(trashed) == 2
     assert any(row.result == "blocked" for row in db.list_audit())
+
+
+def test_a_program_folder_in_roaming_can_be_recycled(db: Database, home: Path) -> None:
+    folder = home / "AppData" / "Roaming" / "some-launcher"
+    folder.mkdir(parents=True)
+    (folder / "data.bin").write_bytes(b"x" * 10)
+    trashed: list[str] = []
+    analyzer = service(db, home, trashed)
+    scan = scan_tree(home)
+    assert not analyzer.check_delete(node(scan, "AppData", "Roaming")).allowed
+    assert analyzer.recycle(node(scan, "AppData", "Roaming", "some-launcher")).allowed
+    assert trashed == [str(folder)]
 
 
 def test_recycle_guard_and_failures(db: Database, home: Path) -> None:
@@ -445,17 +457,28 @@ def test_disk_page_layout_follows_width_and_breadcrumbs(
     qtbot.addWidget(page)
     page.resize(1700, 900)
     page.show()
-    assert page.browser.direction() == QBoxLayout.Direction.RightToLeft
+    table = page.tables["folder"]
+    assert page.browser.orientation() == Qt.Orientation.Vertical
+    assert not table.isColumnHidden(3)
     page.resize(1000, 650)
-    qtbot.waitUntil(
-        lambda: page.browser.direction() == QBoxLayout.Direction.TopToBottom, timeout=2000
-    )
+    qtbot.waitUntil(lambda: table.isColumnHidden(3), timeout=2000)
     page.set_target(str(home))
     assert page.capacity_label.text()
     page.start_scan()
     qtbot.waitUntil(lambda: page.scan is not None and not page._busy, timeout=5000)
     downloads = node(page.scan, "Downloads")
+    # A click in the map opens the tree down to that item.
+    deep = node(page.scan, "Downloads", "old")
+    page.treemap.selected.emit(deep)
+    row = table.currentItem()
+    assert row.data(0, Qt.ItemDataRole.UserRole) is deep
+    assert row.parent().data(0, Qt.ItemDataRole.UserRole) is downloads
+    assert row.parent().isExpanded()
+    table.itemDoubleClicked.emit(row.parent(), 0)
+    assert page.folder is page.scan.root
+    page.reveal(page.scan.root)
     page.open_folder(node(page.scan, "Downloads", "old"))
+    page.reveal(downloads)  # outside the open folder: nothing happens
     assert [item.name for item in page.crumbs.nodes][1:] == ["Downloads", "old"]
     page.crumbs.chosen.emit(downloads)
     qtbot.waitUntil(lambda: page.folder is downloads, timeout=2000)

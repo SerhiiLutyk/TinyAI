@@ -54,6 +54,26 @@ _ACTION_PARAM_KEYS: dict[ActionType, frozenset[str]] = {
 }
 
 
+_PROFILE_FOLDERS = frozenset(
+    {"3d objects", "appdata", "downloads", "searches", "source", ".config", ".local"}
+)
+#: Folders in ``AppData`` that many programs and Windows itself share.
+_SHARED_APPDATA = frozenset({"microsoft", "packages"})
+_FILE_ATTRIBUTE_SYSTEM = 0x4
+
+
+def _same(first: Path, second: Path) -> bool:
+    return is_within(first, second) and is_within(second, first)
+
+
+def _has_system(path: Path) -> bool:
+    try:
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attributes & _FILE_ATTRIBUTE_SYSTEM)
+
+
 class SafetyPolicy:
     """Combines allowlist, denylist and reparse-point checks."""
 
@@ -123,6 +143,47 @@ class SafetyPolicy:
         if not added.accepted:  # pragma: no cover - structural validation succeeded
             self._rejected_roots.append((str(root), added.reason))
         return added
+
+    def add_user_item(self, item: Path | str) -> RootDecision:
+        """Register one file or folder the user picked inside a broad location.
+
+        ``AppData\\Roaming`` or a drive root must not become allowed roots, but a
+        single program's folder inside them may.  Only the item itself is added,
+        and system items next to it stay refused.
+        """
+        structural = validate_root(item)
+        if not structural.accepted or structural.path is None:
+            self._rejected_roots.append((str(item), structural.reason))
+            return structural
+        path = structural.path
+        reason = (
+            self.denylist.hard_reason(path)
+            or self._too_broad_reason(path)
+            or self._system_item_reason(path)
+        )
+        if reason is not None:
+            self._rejected_roots.append((str(item), reason))
+            return RootDecision(False, reason)
+        return self.allowlist.add(path)
+
+    def _system_item_reason(self, path: Path) -> str | None:
+        name = path.name.lower()
+        parent = path.parent
+        profile = self.denylist.system.user_profile
+        # Windows keeps its own files in drive roots and in the profile.
+        if name.startswith(("$", "ntuser")) or (parent.parent == parent and _has_system(path)):
+            return str(RejectReason.SYSTEM_CRITICAL)
+        # The standard folders of the profile are never removed as a whole.
+        if _same(parent, profile) and name in _PROFILE_FOLDERS:
+            return str(RejectReason.ROOT_TOO_BROAD)
+        # Other accounts and the shared profile.
+        if _same(parent, profile.parent):
+            return str(RejectReason.ROOT_TOO_BROAD)
+        appdata = profile / "AppData"
+        shared = any(_same(parent, appdata / part) for part in ("Local", "LocalLow", "Roaming"))
+        if shared and name in _SHARED_APPDATA:
+            return str(RejectReason.ROOT_TOO_BROAD)
+        return None
 
     def remove_root(self, root: Path | str) -> bool:
         return self.allowlist.remove(root)

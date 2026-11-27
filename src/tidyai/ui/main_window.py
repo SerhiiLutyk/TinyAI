@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from loguru import logger
+from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import QApplication
 from qfluentwidgets import FluentIcon, FluentWindow, NavigationItemPosition, qconfig
 
 from tidyai.core.container import Services
 from tidyai.core.i18n import tr
+from tidyai.core.process import spawn_self
+from tidyai.launch import MINI_FLAG
 from tidyai.ui.icons import app_icon
 from tidyai.ui.memory_monitor import MemoryMonitor
+from tidyai.ui.memory_text import describe
 from tidyai.ui.pages.about import AboutPage
 from tidyai.ui.pages.analyzer import AnalyzerPage
 from tidyai.ui.pages.apps import AppsPage
@@ -104,6 +108,7 @@ class MainWindow(FluentWindow):
         }
         install_shortcuts(self)
         self.memory_page.on_integration_changed = self.apply_background_settings
+        self.memory_page.on_to_tray = self.to_tray
         self.memory_monitor.updated.connect(self._on_memory)
         self.memory_monitor.cleaned.connect(self._on_memory_cleaned)
         self.apply_background_settings()
@@ -149,6 +154,33 @@ class MainWindow(FluentWindow):
         self.raise_()
         self.activateWindow()
 
+    def to_tray(self) -> None:
+        """Leave only the small tray process, which needs far less memory."""
+        if not self.is_busy():
+            switch = self.services.switcher or spawn_self
+            self.hotkey.set_enabled(False)
+            if switch([MINI_FLAG]):
+                self.allow_exit()
+                self.close()
+                app = QApplication.instance()
+                if app is not None and self.services.switcher is None:
+                    app.quit()
+                return
+            self.apply_background_settings()
+        # Something is still running (or the switch failed): only hide.
+        if self.ensure_tray():
+            self.hide()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.WindowStateChange
+            and self.isMinimized()
+            and hasattr(self, "memory_monitor")
+            and self.services.config.memory.minimize_to_tray
+        ):
+            QTimer.singleShot(0, self, self.to_tray)
+
     def allow_exit(self) -> None:
         """The next close really ends the program, even with close-to-tray on."""
         self._exiting = True
@@ -170,7 +202,7 @@ class MainWindow(FluentWindow):
     def _on_memory_cleaned(self, result: object, automatic: bool) -> None:
         hidden = not self.isVisible() or self.isMinimized()
         if self.tray is not None and self.services.config.memory.notify and (automatic or hidden):
-            self.tray.showMessage("TidyAI", self.memory_page.describe(result))  # type: ignore[arg-type]
+            self.tray.showMessage("TidyAI", describe(result))  # type: ignore[arg-type]
 
     def _restore_session(self) -> None:
         """Reopen where the user left off."""
@@ -265,15 +297,9 @@ class MainWindow(FluentWindow):
 
     def closeEvent(self, event) -> None:
         self._remember_session()
-        stay = (
-            not self._exiting
-            and self.tray is not None
-            and self.tray.isVisible()
-            and self.services.config.memory.close_to_tray
-        )
-        if stay:
+        if not self._exiting and self.services.config.memory.close_to_tray:
             event.ignore()
-            self.hide()
+            QTimer.singleShot(0, self, self.to_tray)
             return
         self.hotkey.set_enabled(False)
         self.memory_monitor.timer.stop()

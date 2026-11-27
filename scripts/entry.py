@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tidyai.app import main
+from tidyai.launch import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import Theme, isDarkTheme, setTheme, setThemeColor, themeColor
 
 from tidyai.core.config import AppConfig
+from tidyai.ui.colors import RISK_COLORS
 
 # 8px spacing grid -----------------------------------------------------------
 SPACE_XS: Final = 4
@@ -29,12 +30,6 @@ RADIUS_M: Final = 16
 RADIUS_L: Final = 22
 
 PAGE_PADDING: Final = 32
-
-RISK_COLORS: Final[dict[str, str]] = {
-    "safe": "#22C55E",
-    "review": "#F59E0B",
-    "keep": "#EF4444",
-}
 
 RISK_ICONS: Final[dict[str, str]] = {
     "safe": "✓",

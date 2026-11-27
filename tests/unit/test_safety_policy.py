@@ -14,6 +14,7 @@ from tidyai.safety import (
     Denylist,
     RejectReason,
     SafetyPolicy,
+    SystemPaths,
     TreeVerdict,
 )
 from tidyai.safety import validator as validator_module
@@ -512,3 +513,49 @@ def test_resolved_roots_follow_root_changes(policy: SafetyPolicy, fake_system: F
     assert policy.check_delete(target).allowed
     policy.remove_root(extra)
     assert not policy.check_delete(target).allowed
+
+
+def test_single_items_inside_broad_locations(tmp_path: Path) -> None:
+    profile = tmp_path / "Users" / "me"
+    roaming = profile / "AppData" / "Roaming"
+    (roaming / "some-launcher").mkdir(parents=True)
+    system = SystemPaths(
+        windows_dir=tmp_path / "Windows",
+        program_files=(tmp_path / "Program Files",),
+        program_data=tmp_path / "ProgramData",
+        user_profile=profile,
+    )
+    policy = SafetyPolicy(denylist=Denylist(system))
+    assert not policy.add_user_root(roaming).accepted
+    assert policy.add_user_item(roaming / "some-launcher").accepted
+    assert policy.check_delete(roaming / "some-launcher").allowed
+    assert not policy.check_delete(roaming / "another").allowed
+    assert policy.add_user_item(profile / "download.bin").accepted
+
+    for refused in (
+        roaming,
+        profile / "AppData",
+        profile / "Downloads",
+        profile / ".config",
+        profile,
+        tmp_path / "Users",
+        tmp_path / "Users" / "other",
+        roaming / "Microsoft",
+        profile / "AppData" / "Local" / "Packages",
+        profile / "NTUSER.DAT",
+        tmp_path / "$WinREAgent",
+        profile / "Documents" / "essay",
+        tmp_path / "Windows" / "Temp",
+        tmp_path / "Program Files" / "App",
+        Path("relative"),
+    ):
+        assert not policy.add_user_item(refused).accepted, refused
+
+
+def test_system_attribute_probe(tmp_path: Path) -> None:
+    assert not validator_module._has_system(tmp_path / "missing")
+    assert not validator_module._has_system(tmp_path)
+    marked = tmp_path / "marked"
+    marked.write_text("x")
+    subprocess.run(["attrib", "+S", str(marked)], check=True, capture_output=True)
+    assert validator_module._has_system(marked)

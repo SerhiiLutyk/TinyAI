@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
-from PySide6.QtWidgets import QSystemTrayIcon
+from PySide6.QtWidgets import QMessageBox, QSystemTrayIcon
 from pytestqt.qtbot import QtBot
 
 from tests.unit.test_optimizer import FakeRegistry
 from tidyai.actions.autostart import Autostart, launch_command
 from tidyai.core.config import MemoryConfig
 from tidyai.core.container import Services
-from tidyai.core.elevation import relaunch_command
+from tidyai.core.elevation import elevate_at_start, relaunch_command
+from tidyai.core.process import spawn_self
+from tidyai.launch import wants_tray
 from tidyai.system.memory import (
     DEFAULT_REGIONS,
     REGION_IDS,
@@ -25,10 +29,12 @@ from tidyai.system.memory import (
     clean_memory,
     read_memory,
 )
+from tidyai.ui.colors import level_color
 from tidyai.ui.main_window import MainWindow
 from tidyai.ui.memory_monitor import THRESHOLD_COOLDOWN_S, MemoryMonitor
+from tidyai.ui.mini import MiniTray
 from tidyai.ui.single_instance import ask_to_show, listen_for_show
-from tidyai.ui.tray import GlobalHotkey, MemoryTray, level_color, percent_icon
+from tidyai.ui.tray import GlobalHotkey, MemoryTray, percent_icon
 
 GB = 1024**3
 
@@ -330,18 +336,153 @@ def test_memory_page(qtbot: QtBot, services: Services, monkeypatch: pytest.Monke
         page.chart.grab()
     assert page.freed_tile.value_label.text() == "10.0 GB"
 
+    assert "системний" in page.auto_warning.text()
     page.autostart_switch.setChecked(True)
-    assert page.autostart.enabled() and window.tray is not None
-    page.close_switch.setChecked(True)
-    window.close()
-    assert not window.isVisible() and window.memory_monitor.timer.isActive()
-    window.bring_to_front()
-    assert window.isVisible()
-    window.retranslate()
+    assert page.autostart.enabled()
     page.autostart_switch.setChecked(False)
+    page.tray_switch.setChecked(True)
+    assert window.tray is not None
     page.tray_switch.setChecked(False)
     assert window.tray is None
 
-    page.tray_switch.setChecked(True)
-    window.exit_application()
-    assert not window.isVisible() and not window.memory_monitor.timer.isActive()
+    # While something is running, "to tray" only hides the window.
+    switched: list[list[str]] = []
+    services.switcher = lambda flags: switched.append(flags) is None
+    window.cleaner_page._busy = True
+    page.close_switch.setChecked(True)
+    window.close()
+    qtbot.waitUntil(lambda: not window.isVisible(), timeout=2000)
+    assert not switched and window.memory_monitor.timer.isActive()
+    window.bring_to_front()
+    assert window.isVisible()
+    window.retranslate()
+
+    # A failed switch keeps this copy alive behind the icon.
+    window.cleaner_page._busy = False
+    services.switcher = lambda _flags: False
+    page.tray_button.click()
+    assert not window.isVisible() and window.memory_monitor.timer.isActive()
+
+    window.bring_to_front()
+    services.switcher = lambda flags: switched.append(flags) is None
+    page.minimize_switch.setChecked(True)
+    # The offscreen platform has no real window handle for the frame library.
+    monkeypatch.setattr(
+        "qframelesswindow.utils.win32_utils.win32gui.GetWindowPlacement",
+        lambda _handle: (0, 1, (0, 0), (0, 0), (0, 0, 0, 0)),
+    )
+    window.showMinimized()
+    qtbot.waitUntil(lambda: bool(switched), timeout=2000)
+    assert switched == [["--mini"]]
+    assert not window.memory_monitor.timer.isActive()
+
+
+# -- tray-only mode ---------------------------------------------------------------
+def test_tray_mode_stays_light() -> None:
+    """It must not load the component library or the pages."""
+    code = (
+        "import sys, tidyai.mini; "
+        "print([m for m in ('qfluentwidgets', 'numpy', 'tidyai.ui.main_window', "
+        "'tidyai.ui.theme', 'reportlab', 'httpx') if m in sys.modules])"
+    )
+    output = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert output.stdout.strip() == "[]"
+
+
+def test_launcher_picks_the_mode() -> None:
+    assert wants_tray(["x", "--tray"]) and wants_tray(["x", "--mini"])
+    assert not wants_tray(["x", "--elevated-restart"])
+
+
+def test_spawn_and_elevation_at_start() -> None:
+    calls: list[tuple[list[str], dict[str, str]]] = []
+
+    def popen(command: list[str], *, env: dict[str, str], close_fds: bool) -> None:
+        calls.append((command, env))
+
+    assert spawn_self(["--mini"], popen=popen, frozen=True, executable="T.exe")
+    assert calls[0][0] == ["T.exe", "--mini", "--elevated-restart"]
+    assert calls[0][1]["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
+
+    def failing(*_: object, **__: object) -> None:
+        raise OSError
+
+    assert not spawn_self([], popen=failing)
+
+    asked: list[bool] = []
+
+    def launcher(*, stay_hidden: bool) -> bool:
+        asked.append(stay_hidden)
+        return True
+
+    def run(wanted: bool, argv: list[str], admin: bool) -> bool:
+        return elevate_at_start(
+            wanted, argv, stay_hidden=True, admin_checker=lambda: admin, launcher=launcher
+        )
+
+    assert not run(False, ["x"], False)
+    assert not run(True, ["x"], True)
+    assert not run(True, ["x", "--elevated-restart"], False)
+    assert run(True, ["x"], False) and asked == [True]
+    _, parameters = relaunch_command(
+        ["x", "--tray"], frozen=True, executable="T.exe", stay_hidden=True
+    )
+    assert "--tray" in parameters
+
+
+@pytest.mark.ui
+def test_tray_mode_panel(qtbot: QtBot, services: Services, monkeypatch: pytest.MonkeyPatch) -> None:
+    services.memory_reader = lambda: stats(80)
+    services.memory_cleaner = lambda *_, **__: MemoryResult(
+        stats(80), stats(60), done=("working_set",)
+    )
+    services.admin_checker = lambda: False
+    switched: list[list[str]] = []
+    services.switcher = lambda flags: switched.append(flags) is None
+    ended: list[str] = []
+    tray = MiniTray(
+        services, quit_app=lambda: ended.append("quit"), release=lambda: ended.append("free")
+    )
+    tray.start()
+    tray.tray.activated.emit(QSystemTrayIcon.ActivationReason.Trigger)
+    panel = tray.panel
+    assert panel is not None and panel.isVisible()
+    assert panel.physical.percent.text() == "80.0%"
+    panel.clean_button.click()
+    qtbot.waitUntil(lambda: bool(panel.result.text()), timeout=3000)
+    panel.grab()
+    panel.close()
+    assert not panel.isVisible() and not ended
+
+    answers = [QMessageBox.StandardButton.Yes]
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: answers[0])
+    assert tray.confirm_risky(["standby"])
+    tray._on_failed("boom")
+    assert panel.result.text() == "boom"
+
+    services.switcher = lambda _flags: False
+    tray.open_full()
+    assert not ended
+    services.switcher = lambda flags: switched.append(flags) is None
+    tray.open_full()
+    assert switched == [[]] and ended == ["free", "quit"]
+    tray.exit()
+    assert ended[-1] == "quit" and not tray.monitor.timer.isActive()
+
+
+def test_tray_mode_entry_point(tmp_path: Path) -> None:
+    """The real entry point starts, shows the icon and quits by itself."""
+    environment = {
+        **os.environ,
+        "TIDYAI_TESTING": "1",
+        "TIDYAI_SMOKE": "1",
+        "TIDYAI_OFFLINE": "1",
+        "TIDYAI_DATA_DIR": str(tmp_path),
+        "QT_QPA_PLATFORM": "offscreen",
+    }
+    subprocess.run(
+        [sys.executable, "-m", "tidyai", "--mini"], env=environment, check=True, timeout=60
+    )
+    assert "Tray mode ready" in (tmp_path / "logs" / "tidyai.log").read_text("utf-8")

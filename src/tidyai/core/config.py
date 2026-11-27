@@ -152,6 +152,9 @@ class MemoryConfig(BaseModel):
     interval_minutes: int = Field(default=30, ge=5, le=720)
     tray_icon: bool = False
     close_to_tray: bool = False
+    minimize_to_tray: bool = False
+    #: Ask Windows for administrator rights at every start.
+    start_elevated: bool = False
     notify: bool = True
     hotkey: bool = False
 

@@ -32,9 +32,10 @@ from tidyai.system.memory import (
     MemoryStats,
     Region,
 )
+from tidyai.ui.colors import level_color
 from tidyai.ui.memory_monitor import INTERVAL_MS, MemoryMonitor
+from tidyai.ui.memory_text import describe
 from tidyai.ui.theme import SPACE_L, SPACE_M, SPACE_S, color
-from tidyai.ui.tray import level_color
 from tidyai.ui.widgets.admin import AdminButton
 from tidyai.ui.widgets.cards import Card, HeroCard, Label, Pill, StatTile, translated
 from tidyai.ui.widgets.page import Page
@@ -199,6 +200,7 @@ class MemoryPage(Page):
         self.autostart = Autostart(services.autostart_registry)  # type: ignore[arg-type]
         #: Set by the window: applies tray and hotkey settings.
         self.on_integration_changed = lambda: None
+        self.on_to_tray = lambda: None
         self._loading = False
         self._freed = 0
         self._runs = 0
@@ -213,6 +215,12 @@ class MemoryPage(Page):
 
     # -- UI -----------------------------------------------------------------
     def _build_ui(self) -> None:
+        self.tray_button = translated(PushButton(FluentIcon.MINIMIZE, ""), "memory.to_tray")
+        self.tray_button.setMinimumHeight(36)
+        self.tray_button.setToolTip(tr("memory.to_tray_hint"))
+        # Looked up at click time: the window sets it after the page exists.
+        self.tray_button.clicked.connect(lambda: self.on_to_tray())  # noqa: PLW0108
+        self.add_header_action(self.tray_button)
         self.admin = AdminButton(self.services)
         self.add_header_action(self.admin)
         self.body.addWidget(self._build_hero())
@@ -366,6 +374,8 @@ class MemoryPage(Page):
         self.interval_switch = self._switch_row(
             card, "memory.auto_interval", extra=self.interval_spin
         )
+        self.auto_warning = Label(role="accent", wrap=True)
+        card.content.addWidget(self.auto_warning)
         card.content.addSpacing(SPACE_S)
         card.content.addWidget(Label("memory.safety", "heading"))
         self.confirm_switch = self._switch_row(
@@ -387,12 +397,18 @@ class MemoryPage(Page):
         card.content.addWidget(Label("memory.background", "heading"))
         self.tray_switch = self._switch_row(card, "memory.tray_icon", "memory.tray_icon_hint")
         self.close_switch = self._switch_row(card, "memory.close_to_tray")
+        self.minimize_switch = self._switch_row(card, "memory.minimize_to_tray")
         self.notify_switch = self._switch_row(card, "memory.notify")
         self.hotkey_switch = self._switch_row(card, "memory.hotkey")
         self.autostart_switch = self._switch_row(card, "memory.autostart", "memory.autostart_hint")
+        self.elevated_switch = self._switch_row(
+            card, "memory.start_elevated", "memory.start_elevated_hint"
+        )
         for switch in (
             self.tray_switch,
             self.close_switch,
+            self.minimize_switch,
+            self.elevated_switch,
             self.notify_switch,
             self.hotkey_switch,
         ):
@@ -440,6 +456,8 @@ class MemoryPage(Page):
         self.risky_switch.setChecked(config.auto_risky)
         self.tray_switch.setChecked(config.tray_icon)
         self.close_switch.setChecked(config.close_to_tray)
+        self.minimize_switch.setChecked(config.minimize_to_tray)
+        self.elevated_switch.setChecked(config.start_elevated)
         self.notify_switch.setChecked(config.notify)
         self.hotkey_switch.setChecked(config.hotkey)
         self.autostart_switch.setChecked(self.autostart.enabled())
@@ -462,6 +480,8 @@ class MemoryPage(Page):
         config.auto_risky = self.risky_switch.isChecked()
         config.tray_icon = self.tray_switch.isChecked()
         config.close_to_tray = self.close_switch.isChecked()
+        config.minimize_to_tray = self.minimize_switch.isChecked()
+        config.start_elevated = self.elevated_switch.isChecked()
         config.notify = self.notify_switch.isChecked()
         config.hotkey = self.hotkey_switch.isChecked()
         self.services.save()
@@ -478,11 +498,24 @@ class MemoryPage(Page):
     def _update_enabled(self) -> None:
         self.threshold_spin.setEnabled(self.threshold_switch.isChecked())
         self.interval_spin.setEnabled(self.interval_switch.isChecked())
-        # Closing into an icon that does not exist would lose the window.
-        self.close_switch.setEnabled(self.tray_switch.isChecked())
+        warning = self.automation_warning()
+        self.auto_warning.setText(warning)
+        self.auto_warning.setVisible(bool(warning))
         self.clean_button.setEnabled(
             not self.monitor.busy and bool(self.services.config.memory.regions)
         )
+
+    def automation_warning(self) -> str:
+        """Why an automatic run would leave the system cache alone."""
+        config = self.services.config.memory
+        if not (config.auto_threshold or config.auto_interval):
+            return ""
+        notes = []
+        if not self.monitor.elevated:
+            notes.append(tr("memory.auto_needs_admin"))
+        if "system_cache" not in config.regions:
+            notes.append(tr("memory.auto_no_cache"))
+        return " ".join(notes)
 
     def set_autostart(self, enabled: bool) -> None:
         if self._loading:
@@ -496,8 +529,6 @@ class MemoryPage(Page):
         self._loading = True
         self.autostart_switch.setChecked(self.autostart.enabled())
         self._loading = False
-        if self.autostart.enabled() and not self.tray_switch.isChecked():
-            self.tray_switch.setChecked(True)
 
     # -- cleaning -------------------------------------------------------------
     def show_stats(self, stats: object) -> None:
@@ -560,22 +591,6 @@ class MemoryPage(Page):
         self.progress.setVisible(False)
         self._update_enabled()
 
-    def describe(self, result: MemoryResult) -> str:
-        if not result.done:
-            return tr("memory.nothing_done")
-        text = tr(
-            "memory.result",
-            size=format_bytes(result.freed),
-            before=f"{result.before.percent:.0f}",
-            after=f"{result.after.percent:.0f}",
-        )
-        if result.skipped:
-            text += " " + tr("memory.skipped", count=len(result.skipped))
-        if result.failed:
-            names = ", ".join(tr(f"memory.region_{region}") for region, _ in result.failed)
-            text += " " + tr("memory.failed_regions", names=names)
-        return text
-
     def _on_cleaned(self, result: object, automatic: bool) -> None:
         self._stop_progress()
         if not isinstance(result, MemoryResult):
@@ -585,7 +600,7 @@ class MemoryPage(Page):
             self._freed += result.freed
             self._last_run = datetime.now().strftime("%H:%M")
             self._update_tiles()
-        text = self.describe(result)
+        text = describe(result)
         self._show_result(text)
         if not automatic and self.isVisible():
             self.info("success" if result.done else "warning", text)
@@ -601,7 +616,8 @@ class MemoryPage(Page):
         super().retranslate()
         self.interval_spin.setSuffix(f" {tr('memory.minutes')}")
         self._legend()
+        self._update_enabled()
         self.cache.setToolTip(tr("memory.cache_hint"))
         self._show_figures(self.monitor.stats)
         if self.monitor.last_result is not None:
-            self._show_result(self.describe(self.monitor.last_result))
+            self._show_result(describe(self.monitor.last_result))

@@ -76,7 +76,10 @@ class AnalyzerService:
         policy = self._policy_factory()
         root = policy.add_user_root(node.path.parent)
         if not root.accepted:
-            return DeleteCheck(False, root.reason)
+            # The folder around it is too broad; ask about this one item only.
+            root = policy.add_user_item(node.path)
+            if not root.accepted:
+                return DeleteCheck(False, root.reason)
         verdict = policy.check_delete(node.path, require_exists=True)
         if not verdict.allowed:
             return DeleteCheck(False, verdict.reason)

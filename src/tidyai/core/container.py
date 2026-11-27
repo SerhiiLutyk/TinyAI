@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
+from tidyai.core import paths
 from tidyai.core.config import AppConfig, ConfigStore
 from tidyai.core.db import Database
 from tidyai.core.events import EventBus
+from tidyai.core.i18n import configure
 
 if TYPE_CHECKING:
     from tidyai.ai.advisor import AiAdvisor
@@ -43,6 +45,8 @@ class Services:
     memory_reader: Callable[..., Any] | None = None
     memory_cleaner: Callable[..., Any] | None = None
     autostart_registry: object | None = None
+    #: Starts another copy of TidyAI with these flags (window / tray mode).
+    switcher: Callable[[list[str]], bool] | None = None
     _advisor_cache: tuple[tuple[object, ...], AiAdvisor] | None = None
     admin_checker: Callable[[], bool] | None = None
     elevator: Callable[[], bool] | None = None
@@ -132,3 +136,12 @@ class Services:
             privacy=self.config.privacy,
             degraded_reason=reason,
         )
+
+
+def build_services() -> Services:
+    """The real services, from the user's settings and database."""
+    paths.ensure_dirs()
+    store = ConfigStore()
+    config = store.load()
+    configure(config.ui.language)
+    return Services(store=store, db=Database())

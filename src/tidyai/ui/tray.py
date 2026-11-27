@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 from tidyai.core.i18n import tr
 from tidyai.core.utils import format_bytes
 from tidyai.system.memory import MemoryStats
-from tidyai.ui.theme import RISK_COLORS
+from tidyai.ui.colors import level_color
 
 _WM_HOTKEY = 0x0312
 _MOD_ALT = 0x0001
@@ -22,12 +22,6 @@ _MOD_CONTROL = 0x0002
 _MOD_NOREPEAT = 0x4000
 _HOTKEY_ID = 0x7A1D
 HOTKEY_TEXT = "Ctrl+Alt+M"
-
-
-def level_color(percent: float) -> str:
-    if percent >= 90:
-        return RISK_COLORS["keep"]
-    return RISK_COLORS["review"] if percent >= 70 else RISK_COLORS["safe"]
 
 
 def percent_icon(percent: float) -> QIcon:
@@ -53,15 +47,18 @@ class MemoryTray(QSystemTrayIcon):
     def __init__(
         self,
         *,
-        on_open: Callable[[], None],
+        on_open: Callable[[], object],
         on_clean: Callable[[], object],
-        on_exit: Callable[[], None],
+        on_exit: Callable[[], object],
+        on_activate: Callable[[], object] | None = None,
         parent: object = None,
     ) -> None:
         super().__init__(parent)  # type: ignore[arg-type]
         self._on_open = on_open
         self._on_clean = on_clean
         self._on_exit = on_exit
+        #: What a click on the icon does; by default the same as "open".
+        self._on_activate = on_activate or on_open
         self._shown_percent = -1
         self.menu = QMenu()
         self.clean_action = QAction(self.menu)
@@ -93,7 +90,7 @@ class MemoryTray(QSystemTrayIcon):
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
-            self._on_open()
+            self._on_activate()
 
     def show_stats(self, stats: MemoryStats) -> None:
         percent = round(stats.percent)

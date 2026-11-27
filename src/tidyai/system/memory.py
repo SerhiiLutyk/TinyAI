@@ -21,6 +21,7 @@ from loguru import logger
 _SYSTEM_PAGE_FILES = 18
 _SYSTEM_FILE_CACHE = 21
 _SYSTEM_MEMORY_LIST = 80
+_SYSTEM_FILE_CACHE_EX = 81
 _SYSTEM_COMBINE_MEMORY = 130
 _SYSTEM_REGISTRY_RECONCILE = 155
 # Commands of the memory list information class.
@@ -236,11 +237,6 @@ class WindowsMemory:
         self._kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
         self._kernel32.GetCurrentProcess.restype = wintypes.HANDLE
         self._kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        self._kernel32.SetSystemFileCacheSize.argtypes = (
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            wintypes.DWORD,
-        )
         self._psapi.EmptyWorkingSet.argtypes = (wintypes.HANDLE,)
         self._kernel32.FindFirstVolumeW.restype = wintypes.HANDLE
         self._kernel32.FindFirstVolumeW.argtypes = (wintypes.LPWSTR, wintypes.DWORD)
@@ -356,10 +352,10 @@ class WindowsMemory:
         if region == "system_cache":
             if not self._enable(_QUOTA_PRIVILEGE):
                 return "privilege"
-            everything = ctypes.c_size_t(-1).value
-            if self._kernel32.SetSystemFileCacheSize(everything, everything, 0):
-                return None
-            return f"error {ctypes.get_last_error()}"
+            # Both limits at the maximum value means "empty the cache now".
+            flush = _FileCache()
+            flush.minimum = flush.maximum = ctypes.c_size_t(-1).value
+            return self._system(_SYSTEM_FILE_CACHE_EX, flush)
         if not self._enable(_PROFILE_PRIVILEGE):
             return "privilege"
         if region == "combine":

@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import psutil
 from loguru import logger
 
 from tidyai.core import paths
@@ -92,3 +93,15 @@ def reset_logging() -> None:
     """Test helper: forget the configured state."""
     global _CONFIGURED
     _CONFIGURED = False
+
+
+def log_own_memory(label: str) -> None:
+    """Record what this process occupies; used by the smoke test."""
+    info = psutil.Process().memory_info()
+    private = getattr(info, "private", info.vms)
+    logger.info(
+        "{} memory: working set {:.1f} MB, private {:.1f} MB",
+        label,
+        info.rss / 1024**2,
+        private / 1024**2,
+    )

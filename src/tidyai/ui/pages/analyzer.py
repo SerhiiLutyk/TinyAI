@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import threading
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import cast
 
@@ -12,13 +13,13 @@ import psutil
 from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QBoxLayout,
     QFileDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QScrollArea,
+    QSplitter,
     QStackedWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -77,9 +78,13 @@ from tidyai.ui.widgets.workers import ProgressWorker, Worker
 TABS = ("folder", "largest", "types")
 QUICK = ("analyzer.q_what", "analyzer.q_delete", "analyzer.q_free")
 LIST_LIMIT = 300
-#: Page width from which the list and the map sit side by side.
+#: Page width from which the inspector gets more room.
 WIDE_PAGE = 1380
 MIN_PAGE = 640
+#: Columns of the folder tree.  The last two hide when the list gets narrow.
+FILES_COLUMN, DATE_COLUMN = 3, 4
+NARROW_LIST = 760
+_PLACEHOLDER_ROLE = Qt.ItemDataRole.UserRole + 7
 
 
 def default_targets() -> list[str]:
@@ -214,12 +219,10 @@ class AnalyzerPage(Page):
         self.capacity_bar.set_fraction(used, fill)
 
     def _build_browser(self) -> QWidget:
-        holder = QWidget()
-        holder.setObjectName("transparent")
-        # Wide windows: list on the left, map on the right.  Narrow: stacked.
-        self.browser = QBoxLayout(QBoxLayout.Direction.TopToBottom, holder)
-        self.browser.setContentsMargins(0, 0, 0, 0)
-        self.browser.setSpacing(SPACE_M)
+        # As in WinDirStat: the tree on top, the map of the same folder below.
+        self.browser = QSplitter(Qt.Orientation.Vertical)
+        self.browser.setChildrenCollapsible(False)
+        self.browser.setHandleWidth(SPACE_M)
 
         map_card = Card(padding=12)
         path_row = QHBoxLayout()
@@ -234,9 +237,13 @@ class AnalyzerPage(Page):
         map_card.content.addLayout(path_row)
         self.treemap = TreemapWidget()
         self.treemap.setMinimumHeight(120)
-        self.treemap.selected.connect(self.select)
+        self.treemap.selected.connect(self._on_map_selected)
         self.treemap.opened.connect(self.open_folder)
+        self.treemap.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.treemap.customContextMenuRequested.connect(self._show_map_menu)
+        self._delete_shortcut(self.treemap)
         map_card.content.addWidget(self.treemap, 1)
+        map_card.content.addWidget(Label("analyzer.map_hint", "caption", wrap=True))
 
         list_card = Card(padding=12)
         self.tabs = SegmentedWidget()
@@ -256,21 +263,28 @@ class AnalyzerPage(Page):
         self.tables: dict[str, TreeWidget] = {}
         for name in TABS:
             table = TreeWidget()
-            table.setRootIsDecorated(False)
-            table.setColumnCount(3)
+            folders = name == "folder"
+            table.setRootIsDecorated(folders)
+            table.setColumnCount(5 if folders else 3)
             table.setIconSize(QSize(20, 20))
+            table.setUniformRowHeights(True)
             table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
             table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             view = table.header()
             view.setStretchLastSection(False)
             view.setMinimumSectionSize(60)
             view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-            view.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
-            view.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-            table.setColumnWidth(1, 92)
-            table.setColumnWidth(2, 130)
+            for column in range(1, table.columnCount()):
+                view.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            table.setColumnWidth(1, 100)
+            table.setColumnWidth(2, 150)
+            if folders:
+                table.setColumnWidth(FILES_COLUMN, 90)
+                table.setColumnWidth(DATE_COLUMN, 100)
+                table.itemExpanded.connect(self._populate)
             if name != "types":
                 table.setItemDelegateForColumn(2, ShareDelegate(table))
+            self._delete_shortcut(table)
             table.itemSelectionChanged.connect(lambda value=name: self._on_row(value))
             table.itemDoubleClicked.connect(lambda row, _column: self._on_double(row))
             table.itemActivated.connect(lambda row, _column: self._on_double(row))
@@ -284,19 +298,30 @@ class AnalyzerPage(Page):
             self.tables[name] = table
             self.stack.addWidget(table)
         list_card.content.addWidget(self.stack, 1)
-        self.browser.addWidget(map_card, 3)
-        self.browser.addWidget(list_card, 2)
+        self.browser.addWidget(list_card)
+        self.browser.addWidget(map_card)
+        self.browser.setStretchFactor(0, 1)
+        self.browser.setStretchFactor(1, 1)
+        self.browser.setSizes([450, 450])
         self._set_headers()
-        return holder
+        return self.browser
+
+    def _delete_shortcut(self, widget: QWidget) -> None:
+        shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), widget)
+        shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        shortcut.activated.connect(self.recycle_current)
 
     def resizeEvent(self, event: object) -> None:
         super().resizeEvent(event)  # type: ignore[arg-type]
         wide = self.width() >= WIDE_PAGE
-        # RightToLeft puts the first widget (the map) on the right.
-        self.browser.setDirection(
-            QBoxLayout.Direction.RightToLeft if wide else QBoxLayout.Direction.TopToBottom
-        )
-        self.inspector.setFixedWidth(390 if wide else 330)
+        self.inspector.setFixedWidth(370 if wide else 310)
+        self._fit_columns()
+
+    def _fit_columns(self) -> None:
+        narrow = self.width() - self.inspector.width() < NARROW_LIST
+        table = self.tables["folder"]
+        table.setColumnHidden(FILES_COLUMN, narrow)
+        table.setColumnHidden(DATE_COLUMN, narrow)
 
     def _build_inspector(self) -> Card:
         card = Card(padding=18)
@@ -392,11 +417,15 @@ class AnalyzerPage(Page):
         for name, table in self.tables.items():
             first = "analyzer.col_type" if name == "types" else "analyzer.col_name"
             third = "analyzer.col_files" if name == "types" else "analyzer.col_share"
-            table.setHeaderLabels([tr(first), tr("cleaner.col_size"), tr(third)])
+            titles = [tr(first), tr("cleaner.col_size"), tr(third)]
+            if name == "folder":
+                titles += [tr("analyzer.col_files"), tr("analyzer.col_modified")]
+            table.setHeaderLabels(titles)
             header = table.headerItem()
             left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-            header.setTextAlignment(0, left)
-            header.setTextAlignment(2, left)
+            for column in (0, 2, FILES_COLUMN, DATE_COLUMN):
+                if column < table.columnCount():
+                    header.setTextAlignment(column, left)
 
     # -- scanning -------------------------------------------------------------
     def choose_folder(self) -> None:
@@ -522,19 +551,83 @@ class AnalyzerPage(Page):
     def _fill_folder(self) -> None:
         table = self.tables["folder"]
         table.clear()
-        folder = self.folder
-        if folder is None:
-            return
+        if self.folder is not None:
+            self._add_rows(table.invisibleRootItem(), self.folder)
+
+    def _add_rows(self, parent: QTreeWidgetItem, folder: DiskNode) -> None:
         # Same order as the map, so row colours match the blocks.
         for index, node in enumerate(folder.children[:LIST_LIMIT]):
-            table.addTopLevelItem(self._row(node, node.share(), branch_color(index)))
+            fill = branch_color(index) if folder is self.folder else self.treemap.color_of(node)
+            row = self._row(node, node.share(), fill)
+            row.setText(FILES_COLUMN, format_count(node.files) if node.is_dir else "")
+            if node.modified:
+                row.setText(DATE_COLUMN, f"{datetime.fromtimestamp(node.modified):%d.%m.%Y}")
+            if node.is_dir and (node.children or node.other_files):
+                # Rows are created only when a folder is opened.
+                placeholder = QTreeWidgetItem([""])
+                placeholder.setData(0, _PLACEHOLDER_ROLE, True)
+                row.addChild(placeholder)
+            parent.addChild(row)
         if folder.other_files:
             label = tr("analyzer.small_files", count=format_count(folder.other_files))
             row = QTreeWidgetItem([label, format_bytes(folder.other_size), ""])
             row.setData(2, FRACTION_ROLE, folder.other_size / max(1, folder.size))
             row.setData(2, COLOR_ROLE, OTHER_COLOR)
             row.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            table.addTopLevelItem(row)
+            parent.addChild(row)
+
+    def _populate(self, row: QTreeWidgetItem) -> None:
+        if row.childCount() == 1 and row.child(0).data(0, _PLACEHOLDER_ROLE):
+            node = row.data(0, Qt.ItemDataRole.UserRole)
+            row.takeChild(0)
+            self._add_rows(row, node)
+
+    def reveal(self, node: DiskNode) -> None:
+        """Open the tree down to ``node`` and put the cursor on it."""
+        chain: list[DiskNode] = []
+        step: DiskNode | None = node
+        while step is not None and step is not self.folder:
+            chain.append(step)
+            step = step.parent
+        if step is None:
+            return
+        table = self.tables["folder"]
+        row = table.invisibleRootItem()
+        found: QTreeWidgetItem | None = None
+        for wanted in reversed(chain):
+            if found is not None:
+                self._populate(found)
+                found.setExpanded(True)
+                row = found
+            match = next(
+                (
+                    row.child(index)
+                    for index in range(row.childCount())
+                    if row.child(index).data(0, Qt.ItemDataRole.UserRole) is wanted
+                ),
+                None,
+            )
+            if match is None:
+                break
+            found = match
+        if found is None:
+            return
+        table.blockSignals(True)
+        table.setCurrentItem(found)
+        table.blockSignals(False)
+        table.scrollToItem(found)
+        table.viewport().update()
+
+    def _on_map_selected(self, node: DiskNode) -> None:
+        self.show_tab("folder")
+        self.select(node)
+        self.reveal(node)
+
+    def _show_map_menu(self, point: QPoint) -> None:
+        node = self.treemap.tile_at(point.x(), point.y())
+        if node is not None:
+            self.reveal(node)
+            self.item_menu(node).exec(self.treemap.mapToGlobal(point))
 
     def _fill_global_tables(self) -> None:
         largest, types = self.tables["largest"], self.tables["types"]
@@ -562,9 +655,12 @@ class AnalyzerPage(Page):
 
     def _on_double(self, row: QTreeWidgetItem) -> None:
         node = row.data(0, Qt.ItemDataRole.UserRole)
-        if node is not None and node.is_dir:
-            # Rebuilding the table inside its own signal is unsafe; defer it.
-            QTimer.singleShot(0, self, lambda: self.open_folder(node))
+        if node is None or not node.is_dir:
+            return
+        if row.treeWidget() is self.tables["folder"]:
+            return  # the tree opens the folder in place by itself
+        # Rebuilding the table inside its own signal is unsafe; defer it.
+        QTimer.singleShot(0, self, lambda: self.open_folder(node))
 
     def _go_up_later(self) -> None:
         QTimer.singleShot(0, self, self.go_up)
@@ -710,10 +806,12 @@ class AnalyzerPage(Page):
         if not result.allowed:
             self.info("error", self._explain_block(result.reason))
             return
-        folder = self.folder
+        folder, parent = self.folder, node.parent
         remove_node(node)
         if folder is not None:
-            self.open_folder(folder)
+            self.open_folder(parent if folder is node and parent else folder)
+            if parent is not None:
+                self.reveal(parent)
         if self.scan is not None:
             largest = self.tables["largest"]
             for index in range(largest.topLevelItemCount() - 1, -1, -1):

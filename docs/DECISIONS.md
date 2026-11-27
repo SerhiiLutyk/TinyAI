@@ -294,3 +294,32 @@ relative and network paths are refused, Windows Installer entries are rebuilt
 from the product code, nothing is silent, and an elevated TidyAI refuses entries
 the user could have written.  Libraries, drivers and Windows parts are blocked
 by rules the assistant cannot relax.
+
+## D-042 — One chosen item inside a broad folder may be recycled
+
+A drive root, the profile or `AppData\Roaming` can still never be an allowed
+root, but the single file or folder the user picked inside one can.  It passes
+the same hard rules and tree check.  Refused: those broad folders themselves,
+other accounts, `Microsoft` and `Packages` in `AppData`, `$…` and `NTUSER`
+files, and system files in a drive root.
+
+## D-043 — The disk page follows WinDirStat
+
+An expandable tree on top, the map of the same folder below, linked both ways.
+
+## D-044 — The tray is a separate small process
+
+Hiding the window would keep every page and scan result in memory.  Sending the
+window to the tray starts `--mini`, which imports only plain Qt and the memory
+code, and ends the full program; opening it again does the reverse.  While a
+scan or cleanup runs, the window is only hidden.
+
+## D-045 — Administrator at start keeps the UAC question
+
+Mem Reduct can skip the question with a scheduled task.  TidyAI does not: its
+executable sits in a folder the user can write to, so such a task would let any
+program gain administrator rights silently.
+
+Measured on Windows 11: full window 206 MB working set (133 MB private), tray
+mode 5 MB (44 MB private).  As administrator the file cache call took the cache
+from 242 MB to 0.
