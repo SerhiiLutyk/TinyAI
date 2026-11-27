@@ -13,6 +13,7 @@ import psutil
 from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -41,8 +42,10 @@ from qfluentwidgets import (
     TreeWidget,
 )
 
+from tidyai.ai.models import Advice
 from tidyai.ai.plan import FileAnswer, build_explain_prompt
 from tidyai.analyzer import AnalyzerService, DeleteCheck, DiskNode, DiskScan
+from tidyai.analyzer.insight import Finding, investigate
 from tidyai.analyzer.scan import AnalyzeProgress, remove_node, scan_tree
 from tidyai.core.container import Services
 from tidyai.core.i18n import tr
@@ -65,7 +68,8 @@ from tidyai.ui.widgets.disk_list import (
     ShareDelegate,
     kind_icon,
 )
-from tidyai.ui.widgets.page import Page
+from tidyai.ui.widgets.insight_panel import InsightPanel, candidates_for, merge
+from tidyai.ui.widgets.page import Page, align_headers
 from tidyai.ui.widgets.payload_dialog import confirm_payload
 from tidyai.ui.widgets.treemap import (
     OTHER_COLOR,
@@ -75,9 +79,11 @@ from tidyai.ui.widgets.treemap import (
 )
 from tidyai.ui.widgets.workers import ProgressWorker, Worker
 
-TABS = ("folder", "largest", "types")
+TABS = ("folder", "largest", "types", "insight")
 QUICK = ("analyzer.q_what", "analyzer.q_delete", "analyzer.q_free")
 LIST_LIMIT = 300
+#: Names listed in the confirmation and the inspector before "and N more".
+NAMES_SHOWN = 8
 #: Page width from which the inspector gets more room.
 WIDE_PAGE = 1380
 MIN_PAGE = 640
@@ -108,9 +114,13 @@ class AnalyzerPage(Page):
         self.scan: DiskScan | None = None
         self.folder: DiskNode | None = None
         self.current: DiskNode | None = None
+        #: Filled only while several items are selected at once.
+        self.chosen: list[DiskNode] = []
         self.tab = "folder"
         self._busy = False
         self._asking = False
+        self._analysing = False
+        self._tall_list = False
         self._cancel = threading.Event()
         self._histories: dict[str, list[tuple[str, str]]] = {}
         self._build_ui()
@@ -265,7 +275,7 @@ class AnalyzerPage(Page):
             table = TreeWidget()
             folders = name == "folder"
             table.setRootIsDecorated(folders)
-            table.setColumnCount(5 if folders else 3)
+            table.setColumnCount(5 if folders else 4 if name == "insight" else 3)
             table.setIconSize(QSize(20, 20))
             table.setUniformRowHeights(True)
             table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
@@ -282,9 +292,15 @@ class AnalyzerPage(Page):
                 table.setColumnWidth(FILES_COLUMN, 90)
                 table.setColumnWidth(DATE_COLUMN, 100)
                 table.itemExpanded.connect(self._populate)
-            if name != "types":
+            if name == "insight":
+                view.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+                table.setColumnWidth(2, 130)
+            elif name != "types":
                 table.setItemDelegateForColumn(2, ShareDelegate(table))
             self._delete_shortcut(table)
+            if name != "types":
+                # Ctrl and Shift select several items, as in Explorer.
+                table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
             table.itemSelectionChanged.connect(lambda value=name: self._on_row(value))
             table.itemDoubleClicked.connect(lambda row, _column: self._on_double(row))
             table.itemActivated.connect(lambda row, _column: self._on_double(row))
@@ -296,7 +312,13 @@ class AnalyzerPage(Page):
             up.setContext(Qt.ShortcutContext.WidgetShortcut)
             up.activated.connect(self._go_up_later)
             self.tables[name] = table
-            self.stack.addWidget(table)
+            if name == "insight":
+                self.insight = InsightPanel(table)
+                self.insight.analyze_requested.connect(self.analyze_folder)
+                self.insight.select_safe_requested.connect(self.select_safe)
+                self.stack.addWidget(self.insight)
+            else:
+                self.stack.addWidget(table)
         list_card.content.addWidget(self.stack, 1)
         self.browser.addWidget(list_card)
         self.browser.addWidget(map_card)
@@ -368,6 +390,9 @@ class AnalyzerPage(Page):
         self.note_label = Label(role="muted", wrap=True)
         self.verdict_box.content.addWidget(self.note_label)
         body.addWidget(self.verdict_box)
+        self.insight_button = translated(PushButton(FluentIcon.ROBOT, ""), "analyzer.insight_here")
+        self.insight_button.clicked.connect(self.analyze_folder)
+        body.addWidget(self.insight_button)
         buttons = QVBoxLayout()
         buttons.setSpacing(SPACE_S)
         self.explorer_button = translated(
@@ -424,6 +449,17 @@ class AnalyzerPage(Page):
 
     def _set_headers(self) -> None:
         for name, table in self.tables.items():
+            if name == "insight":
+                table.setHeaderLabels(
+                    [
+                        tr("analyzer.col_name"),
+                        tr("cleaner.col_size"),
+                        tr("analyzer.col_verdict"),
+                        tr("analyzer.col_why"),
+                    ]
+                )
+                align_headers(table)
+                continue
             first = "analyzer.col_type" if name == "types" else "analyzer.col_name"
             third = "analyzer.col_files" if name == "types" else "analyzer.col_share"
             titles = [tr(first), tr("cleaner.col_size"), tr(third)]
@@ -498,6 +534,7 @@ class AnalyzerPage(Page):
         self._set_busy(False)
         self._show_capacity()
         self._summary()
+        self.insight.clear()
         self._fill_global_tables()
         self.open_folder(self.scan.root)
         self._show_item(None)
@@ -544,7 +581,13 @@ class AnalyzerPage(Page):
     def show_tab(self, name: str) -> None:
         self.tab = name
         self.tabs.setCurrentItem(name)
-        self.stack.setCurrentWidget(self.tables[name])
+        # The analysis is read, not looked up on the map: give it the room.
+        if (name == "insight") != self._tall_list:
+            self._tall_list = name == "insight"
+            total = sum(self.browser.sizes())
+            share = 0.75 if self._tall_list else 0.5
+            self.browser.setSizes([int(total * share), total - int(total * share)])
+        self.stack.setCurrentWidget(self.insight if name == "insight" else self.tables[name])
 
     def _row(self, node: DiskNode, fraction: float, fill: str) -> QTreeWidgetItem:
         glyph = FluentIcon.FOLDER if node.is_dir else FluentIcon.DOCUMENT
@@ -621,6 +664,9 @@ class AnalyzerPage(Page):
             found = match
         if found is None:
             return
+        if found.isSelected():
+            table.scrollToItem(found)
+            return
         table.blockSignals(True)
         table.setCurrentItem(found)
         table.blockSignals(False)
@@ -657,10 +703,15 @@ class AnalyzerPage(Page):
             types.addTopLevelItem(row)
 
     def _on_row(self, name: str) -> None:
-        rows = self.tables[name].selectedItems()
-        node = rows[0].data(0, Qt.ItemDataRole.UserRole) if rows else None
-        if node is not None:
-            self.select(node)
+        nodes = [
+            node
+            for row in self.tables[name].selectedItems()
+            if (node := row.data(0, Qt.ItemDataRole.UserRole)) is not None
+        ]
+        if len(nodes) > 1:
+            self.select_many(nodes)
+        elif nodes:
+            self.select(nodes[0])
 
     def _on_double(self, row: QTreeWidgetItem) -> None:
         node = row.data(0, Qt.ItemDataRole.UserRole)
@@ -720,13 +771,70 @@ class AnalyzerPage(Page):
         )
         return menu
 
+    def selection_menu(self) -> RoundMenu:
+        """What can be done with several selected items together."""
+        menu = RoundMenu(parent=self)
+        menu.addAction(
+            Action(FluentIcon.DELETE, tr("analyzer.recycle"), triggered=self.recycle_current)
+        )
+        menu.addAction(
+            Action(
+                FluentIcon.CLOSE,
+                tr("analyzer.delete_forever"),
+                triggered=self.delete_current_forever,
+            )
+        )
+        return menu
+
     def _show_menu(self, table: TreeWidget, point: QPoint) -> None:
         row = table.itemAt(point)
         node = row.data(0, Qt.ItemDataRole.UserRole) if row is not None else None
-        if node is not None:
-            self.item_menu(node).exec(table.viewport().mapToGlobal(point))
+        if node is None:
+            return
+        menu = self.selection_menu() if node in self.chosen else self.item_menu(node)
+        menu.exec(table.viewport().mapToGlobal(point))
 
     # -- inspector ------------------------------------------------------------
+    def targets(self) -> list[DiskNode]:
+        """What the delete buttons act on; a folder covers anything inside it."""
+        picked = self.chosen or ([self.current] if self.current else [])
+        marked = {id(node) for node in picked}
+        outer: list[DiskNode] = []
+        for node in picked:
+            parent = node.parent
+            while parent is not None and id(parent) not in marked:
+                parent = parent.parent
+            if parent is None and node.parent is not None:
+                outer.append(node)
+        return outer
+
+    def select_many(self, nodes: list[DiskNode]) -> None:
+        self.current = None
+        self.chosen = nodes
+        self.treemap.set_current(None)
+        self._show_selection()
+
+    def _show_selection(self) -> None:
+        targets = self.targets()
+        self.blocked_label.setText("")
+        self.item_icon.setVisible(False)
+        self.verdict_box.setVisible(False)
+        self.size_label.setVisible(True)
+        self.name_label.setText(tr("analyzer.selected", count=len(self.chosen)))
+        self.size_label.setText(format_bytes(sum(node.size for node in targets)))
+        self.meta_label.setText(self._names(targets))
+        self.meta_label.setToolTip("")
+        clear_layout(self._chat)
+        self._chat.addStretch(1)
+        self._update_buttons()
+
+    @staticmethod
+    def _names(nodes: list[DiskNode]) -> str:
+        lines = [f"• {node.name} — {format_bytes(node.size)}" for node in nodes[:NAMES_SHOWN]]
+        if len(nodes) > NAMES_SHOWN:
+            lines.append(tr("analyzer.and_more", count=len(nodes) - NAMES_SHOWN))
+        return "\n".join(lines)
+
     def select(self, node: DiskNode) -> None:
         if node is self.current:
             return
@@ -735,6 +843,7 @@ class AnalyzerPage(Page):
         self.chat_scroll.verticalScrollBar().setValue(0)
 
     def _show_item(self, node: DiskNode | None) -> None:
+        self.chosen = []
         self.current = node
         self.blocked_label.setText("")
         self.item_icon.setVisible(node is not None)
@@ -770,17 +879,16 @@ class AnalyzerPage(Page):
         node = self.current
         has = node is not None and not self._busy
         self.explorer_button.setEnabled(node is not None)
-        self.delete_button.setEnabled(has and node is not None and node.parent is not None)
+        removable = not self._busy and bool(self.targets())
+        self.delete_button.setEnabled(removable)
         fresh = node is not None and not self._histories.get(str(node.path))
-        self.forever_button.setEnabled(self.delete_button.isEnabled())
-        for widget in (
-            self.explorer_button,
-            self.delete_button,
-            self.forever_button,
-            self.input,
-            self.send_button,
-        ):
+        self.forever_button.setEnabled(removable)
+        self.insight_button.setVisible(node is not None and node.is_dir)
+        self.insight_button.setEnabled(not self._busy and not self._analysing)
+        for widget in (self.explorer_button, self.input, self.send_button):
             widget.setVisible(node is not None)
+        for widget in (self.delete_button, self.forever_button):
+            widget.setVisible(node is not None or bool(self.chosen))
         for chip in self.chips:
             chip.setEnabled(has and not self._asking)
             chip.setVisible(fresh and not self._asking)
@@ -799,13 +907,18 @@ class AnalyzerPage(Page):
         self._start_removal(permanent=True)
 
     def _start_removal(self, *, permanent: bool) -> None:
-        node = self.current
-        if node is None or self._busy or node.parent is None:
+        nodes = self.targets()
+        if not nodes or self._busy:
             return
         self._set_busy(True)
-        worker = Worker(
-            lambda: (node, permanent, self.service.check_delete(node, permanent=permanent))
-        )
+
+        def check() -> object:
+            checks = [
+                (node, self.service.check_delete(node, permanent=permanent)) for node in nodes
+            ]
+            return permanent, checks
+
+        worker = Worker(check)
         worker.signals.finished.connect(self._on_checked)
         worker.signals.failed.connect(self._on_failed)
         QThreadPool.globalInstance().start(worker)
@@ -815,11 +928,25 @@ class AnalyzerPage(Page):
         text = tr(key)
         return tr("analyzer.block_other", reason=reason) if text == key else text
 
-    def _confirm_removal(self, node: DiskNode, permanent: bool, check: DeleteCheck) -> bool:
-        key = "analyzer.confirm_forever" if permanent else "analyzer.confirm_body"
-        body = tr(key, path=str(node.path), size=format_bytes(node.size))
-        for reason in check.warnings:
+    def _confirm_removal(
+        self,
+        allowed: list[tuple[DiskNode, DeleteCheck]],
+        refused: list[tuple[DiskNode, DeleteCheck]],
+        permanent: bool,
+    ) -> bool:
+        nodes = [node for node, _ in allowed]
+        size = format_bytes(sum(node.size for node in nodes))
+        if len(nodes) == 1:
+            key = "analyzer.confirm_forever" if permanent else "analyzer.confirm_body"
+            body = tr(key, path=str(nodes[0].path), size=size)
+        else:
+            key = "analyzer.confirm_forever_many" if permanent else "analyzer.confirm_many"
+            body = tr(key, count=len(nodes), names=self._names(nodes), size=size)
+        for reason in sorted({reason for _, check in allowed for reason in check.warnings}):
             body += "\n\n" + tr(f"analyzer.warn_{reason}")
+        if refused:
+            names = ", ".join(node.name for node, _ in refused[:NAMES_SHOWN])
+            body += "\n\n" + tr("analyzer.skipped", count=len(refused), names=names)
         title = tr("analyzer.delete_forever" if permanent else "analyzer.recycle")
         box = MessageBox(title, body, self.window())
         if permanent:
@@ -828,42 +955,210 @@ class AnalyzerPage(Page):
         return bool(box.exec())
 
     def _on_checked(self, payload: object) -> None:
-        node, permanent, check = cast(tuple[DiskNode, bool, DeleteCheck], payload)
+        permanent, checks = cast(tuple[bool, list[tuple[DiskNode, DeleteCheck]]], payload)
         self._set_busy(False)
-        if not check.allowed:
-            self.blocked_label.setText(self._explain_block(check.reason))
-            self.info("warning", self._explain_block(check.reason))
+        allowed = [item for item in checks if item[1].allowed]
+        refused = [item for item in checks if not item[1].allowed]
+        if not allowed:
+            reason = self._explain_block(refused[0][1].reason)
+            self.blocked_label.setText(reason)
+            self.info("warning", reason)
             return
-        if not self._confirm_removal(node, permanent, check):
+        if not self._confirm_removal(allowed, refused, permanent):
             return
         self._set_busy(True)
         remove = self.service.delete_permanently if permanent else self.service.recycle
-        worker = Worker(lambda: (node, permanent, remove(node)))
+
+        def run() -> object:
+            return permanent, [(node, remove(node)) for node, _ in allowed]
+
+        worker = Worker(run)
         worker.signals.finished.connect(self._on_removed)
         worker.signals.failed.connect(self._on_failed)
         QThreadPool.globalInstance().start(worker)
 
     def _on_removed(self, payload: object) -> None:
-        node, permanent, result = cast(tuple[DiskNode, bool, DeleteCheck], payload)
+        permanent, results = cast(tuple[bool, list[tuple[DiskNode, DeleteCheck]]], payload)
         self._set_busy(False)
-        if not result.allowed:
-            self.info("error", self._explain_block(result.reason))
+        removed = [node for node, result in results if result.allowed]
+        failed = [(node, result) for node, result in results if not result.allowed]
+        if failed:
+            node, result = failed[0]
+            message = self._explain_block(result.reason)
+            if len(results) > 1:
+                message = tr("analyzer.failed_many", count=len(failed), name=node.name) + (
+                    " " + message
+                )
+            self.info("error", message)
+        if not removed:
             return
-        folder, parent = self.folder, node.parent
-        remove_node(node)
-        if folder is not None:
-            self.open_folder(parent if folder is node and parent else folder)
-            if parent is not None:
-                self.reveal(parent)
-        if self.scan is not None:
-            largest = self.tables["largest"]
-            for index in range(largest.topLevelItemCount() - 1, -1, -1):
-                if largest.topLevelItem(index).data(0, Qt.ItemDataRole.UserRole) is node:
-                    largest.takeTopLevelItem(index)
+        freed = sum(node.size for node in removed)
+        self._forget(removed)
         self._show_item(None)
         self._show_capacity()
         done = "analyzer.deleted" if permanent else "analyzer.recycled"
-        self.info("success", tr(done, size=format_bytes(node.size)))
+        self.info("success", tr(done, size=format_bytes(freed)))
+
+    def _forget(self, removed: list[DiskNode]) -> None:
+        """Take deleted rows out in place: open folders and scrolling stay."""
+        gone = {id(node) for node in removed}
+
+        def lost(node: DiskNode | None) -> bool:
+            while node is not None:
+                if id(node) in gone:
+                    return True
+                node = node.parent
+            return False
+
+        # Decided before the nodes are unlinked from their parents.
+        folder = self.folder
+        while folder is not None and lost(folder):
+            folder = folder.parent
+        dropped = {
+            id(node): node
+            for table in self.tables.values()
+            for row in self._rows(table)
+            if (node := row.data(0, Qt.ItemDataRole.UserRole)) is not None and lost(node)
+        }
+        for node in removed:
+            remove_node(node)
+        for name in ("folder", "largest"):
+            table = self.tables[name]
+            table.blockSignals(True)
+            for row in reversed(self._rows(table)):
+                if id(row.data(0, Qt.ItemDataRole.UserRole)) in dropped:
+                    (row.parent() or table.invisibleRootItem()).removeChild(row)
+            table.clearSelection()
+            table.blockSignals(False)
+        self.insight.forget(dropped)
+        if folder is not self.folder:
+            if folder is not None:
+                self.open_folder(folder)
+        elif folder is not None:
+            self.treemap.set_folder(folder)
+            self.crumbs.set_node(folder, format_bytes(folder.size))
+            self._refresh_rows()
+
+    @staticmethod
+    def _rows(table: TreeWidget) -> list[QTreeWidgetItem]:
+        """Every created row, parents before their children."""
+        found: list[QTreeWidgetItem] = []
+        stack = [table.invisibleRootItem()]
+        while stack:
+            row = stack.pop()
+            for index in range(row.childCount()):
+                child = row.child(index)
+                found.append(child)
+                stack.append(child)
+        return found
+
+    def _refresh_rows(self) -> None:
+        """Sizes, shares and colours after something below them was removed."""
+        folder = self.folder
+        if folder is None:
+            return
+        table = self.tables["folder"]
+        place = {id(node): index for index, node in enumerate(folder.children)}
+        for row in self._rows(table):
+            node = row.data(0, Qt.ItemDataRole.UserRole)
+            if node is None:
+                continue
+            top = id(node) in place
+            fill = branch_color(place[id(node)]) if top else self.treemap.color_of(node)
+            glyph = FluentIcon.FOLDER if node.is_dir else FluentIcon.DOCUMENT
+            row.setIcon(0, kind_icon(glyph, fill))
+            row.setText(1, format_bytes(node.size))
+            row.setText(FILES_COLUMN, format_count(node.files) if node.is_dir else "")
+            row.setData(2, FRACTION_ROLE, node.share())
+            row.setData(2, COLOR_ROLE, fill)
+        table.viewport().update()
+
+    # -- analysis of a whole folder ---------------------------------------------
+    def analyze_folder(self) -> None:
+        """What is largest here and what may go; the assistant comments on it."""
+        if self.scan is None or self._analysing or self._busy:
+            self.show_tab("insight")
+            return
+        chosen = self.current
+        folder = chosen if chosen is not None and chosen.is_dir else self.folder
+        if folder is None:
+            return
+        self._analysing = True
+        self.show_tab("insight")
+        self.insight.set_waiting(True)
+        self._update_buttons()
+        language = self.services.config.ui.language
+
+        def find() -> object:
+            safe, large = investigate(folder, language)
+            return folder, safe + large
+
+        worker = Worker(find)
+        worker.signals.finished.connect(self._on_found)
+        worker.signals.failed.connect(self._on_analysis_failed)
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_found(self, payload: object) -> None:
+        folder, findings = cast(tuple[DiskNode, list[Finding]], payload)
+        advisor = self.services.get_advisor()
+        language = self.services.config.ui.language
+        candidates = candidates_for(findings)
+        if candidates and self.services.config.llm.always_preview and not advisor.offline:
+            prompt = advisor.preview(candidates, language=language)
+            if prompt is not None and not confirm_payload(prompt, self.window(), self.services):
+                self._analysing = False
+                self.insight.set_waiting(False)
+                self._update_buttons()
+                return
+        scan = self.scan
+
+        def ask() -> object:
+            return scan, folder, findings, advisor.analyze(candidates, language=language)
+
+        worker = Worker(ask)
+        worker.signals.finished.connect(self._on_advice)
+        worker.signals.failed.connect(self._on_analysis_failed)
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_advice(self, payload: object) -> None:
+        scan, folder, findings, advice = cast(
+            tuple[DiskScan, DiskNode, list[Finding], Advice], payload
+        )
+        self._analysing = False
+        if scan is self.scan:
+            # Something may have been deleted while the model was thinking.
+            present = [item for item in findings if self._attached(item.node)]
+            rows = merge(findings, advice)
+            keep = {id(item.node) for item in present}
+            self.insight.show_result(folder, [row for row in rows if id(row.node) in keep], advice)
+        else:
+            self.insight.clear()
+        self._update_buttons()
+
+    def _attached(self, node: DiskNode) -> bool:
+        while node.parent is not None:
+            if node not in node.parent.children:
+                return False
+            node = node.parent
+        return self.scan is not None and node is self.scan.root
+
+    def _on_analysis_failed(self, message: str) -> None:
+        self._analysing = False
+        self.insight.set_waiting(False)
+        self._update_buttons()
+        self.info("error", message)
+
+    def select_safe(self) -> None:
+        """Mark everything judged safe; deleting still needs its own button."""
+        safe = {id(node) for node in self.insight.safe_nodes()}
+        table = self.tables["insight"]
+        table.blockSignals(True)
+        table.clearSelection()
+        for row in self._rows(table):
+            row.setSelected(id(row.data(0, Qt.ItemDataRole.UserRole)) in safe)
+        table.blockSignals(False)
+        table.viewport().update()
+        self._on_row("insight")
 
     # -- chat -----------------------------------------------------------------
     def _history(self) -> list[tuple[str, str]]:
@@ -954,9 +1249,26 @@ class AnalyzerPage(Page):
         for name in TABS:
             self.tabs.widget(name).setText(tr(f"analyzer.tab_{name}"))
         self._set_headers()
+        self.insight.retell()
+        self.insight.set_waiting(self._analysing)
         self.input.setPlaceholderText(tr("analyzer.ask_placeholder"))
         self._summary()
         self._show_capacity()
         self.up_button.setToolTip(tr("analyzer.up"))
+        chosen = self.chosen
+        opened = [
+            row.data(0, Qt.ItemDataRole.UserRole)
+            for row in self._rows(self.tables["folder"])
+            if row.isExpanded()
+        ]
         self._fill_folder()
-        self._show_item(self.current)
+        for node in opened:
+            self.reveal(node)
+            if (row := self.tables["folder"].currentItem()) is not None:
+                self._populate(row)
+                row.setExpanded(True)
+        if chosen:
+            self.chosen = chosen
+            self._show_selection()
+        else:
+            self._show_item(self.current)

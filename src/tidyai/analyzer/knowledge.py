@@ -259,8 +259,15 @@ _PERSONAL = ("documents", "pictures", "desktop", "saved games")
 _CACHE_NAMES = frozenset({".cache", "__pycache__", "cache2", "caches", "cache_data"})
 
 
+#: Named like caches, but programs keep real data there: Store apps put settings
+#: and even game saves in ``LocalCache``; ``InstallCache`` holds game content.
+_NOT_CACHES = frozenset({"localcache", "installcache"})
+
+
 def _is_cache_name(name: str) -> bool:
     """``GPUCache`` or ``Code Cache``, but not a project called ``cache-service``."""
+    if name in _NOT_CACHES:
+        return False
     return name.endswith("cache") or name in _CACHE_NAMES
 
 

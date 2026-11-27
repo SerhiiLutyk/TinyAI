@@ -331,3 +331,9 @@ At the user's request the disk page can delete past the Recycle Bin: a button or
 Two findings inside a folder may now be accepted after a warning: a repository,
 and a browser-like folder that is not under any `AppData`.  Credentials, system
 areas, cloud folders and live browser profiles stay refused.
+
+## D-047 — Folder analysis: rules find, the assistant comments
+
+The candidates and every figure come from the scan and the local knowledge base.
+The model receives at most the usual anonymised candidate list and may only make
+a verdict stricter.  Nothing is selected or deleted without the user.

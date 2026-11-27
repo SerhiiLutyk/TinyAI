@@ -17,9 +17,11 @@ import tidyai.ui.pages.analyzer as analyzer_ui
 import tidyai.ui.widgets.admin as admin_ui
 from tidyai.ai import AiAdvisor, Completion, GroqProvider, MockProvider, create_provider
 from tidyai.ai.local import schema_for
+from tidyai.ai.models import Advice, Verdict
 from tidyai.ai.plan import build_explain_prompt
 from tidyai.ai.prompt import Prompt
-from tidyai.analyzer import AnalyzerService, Rect, describe, drive, scan_tree, squarify
+from tidyai.analyzer import AnalyzerService, Rect, describe, drive, knowledge, scan_tree, squarify
+from tidyai.analyzer.insight import Finding, biggest, investigate, known_safe
 from tidyai.analyzer.scan import remove_node
 from tidyai.analyzer.service import remove_forever
 from tidyai.app import acquire_instance
@@ -36,6 +38,7 @@ from tidyai.core.recyclebin import (
 )
 from tidyai.safety import RiskLevel, SafetyPolicy, SystemPaths
 from tidyai.ui.main_window import MainWindow
+from tidyai.ui.widgets.insight_panel import candidates_for, merge, outer_size
 
 
 @pytest.fixture
@@ -577,3 +580,198 @@ def test_disk_page_layout_follows_width_and_breadcrumbs(
         page.show_tab(name)
         page.tables[name].grab()
     page.treemap.grab()
+
+
+@pytest.mark.ui
+def test_disk_page_removes_several_items(
+    qtbot: QtBot, services: Services, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("one", "two"):
+        (home / "Downloads" / name).mkdir()
+        (home / "Downloads" / name / "data.bin").write_bytes(b"x" * 2048)
+    answers = [False, True]
+    bodies: list[str] = []
+
+    class Ask:
+        def __init__(self, _title: str, body: str, _parent: object) -> None:
+            bodies.append(body)
+            button = type("Button", (), {"setText": lambda _self, _text: None})
+            self.yesButton, self.cancelButton = button(), button()
+
+        def exec(self) -> bool:
+            return answers.pop(0)
+
+    monkeypatch.setattr(analyzer_ui, "MessageBox", Ask)
+    services.analyzer = service(services.db, home, [])
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.resize(1300, 800)
+    window.show()
+    window.show_page("analyzer")
+    page = window.analyzer_page
+    page.set_target(str(home))
+    page.start_scan()
+    qtbot.waitUntil(lambda: page.scan is not None and not page._busy, timeout=5000)
+    downloads = node(page.scan, "Downloads")
+    one, two = node(page.scan, "Downloads", "one"), node(page.scan, "Downloads", "two")
+    documents = node(page.scan, "Documents")
+    inner = node(page.scan, "Downloads", "one", "data.bin")
+    table = page.tables["folder"]
+    page.reveal(inner)
+    page.reveal(two)
+    rows = {}
+    stack = [table.invisibleRootItem()]
+    while stack:
+        row = stack.pop()
+        for index in range(row.childCount()):
+            child = row.child(index)
+            rows[id(child.data(0, Qt.ItemDataRole.UserRole))] = child
+            stack.append(child)
+    table.clearSelection()
+    for item in (one, two, inner, documents):
+        rows[id(item)].setSelected(True)
+    assert len(page.chosen) == 4 and page.current is None
+    # A folder already covers the file inside it.
+    assert sorted(item.name for item in page.targets()) == ["Documents", "one", "two"]
+    assert "4" in page.name_label.text() and page.forever_button.isEnabled()
+    window.retranslate()
+    assert page.selection_menu().menuActions()
+
+    rows = {}
+    page.select_many([one, two, inner, documents])
+    page.delete_current_forever()
+    qtbot.waitUntil(lambda: len(bodies) == 1 and not page._busy, timeout=5000)
+    assert one.path.exists() and "Documents" in bodies[0]  # listed as skipped
+    page.delete_current_forever()
+    qtbot.waitUntil(lambda: len(downloads.children) < 4 and not page._busy, timeout=5000)
+    left = {item.name for item in downloads.children}
+    assert not {"one", "two"} & left
+    assert not (home / "Downloads" / "one").exists()
+    assert (home / "Documents").exists() and not page.chosen
+    # The folder that was open stays open.
+    top = table.invisibleRootItem()
+    opened = [
+        top.child(index)
+        for index in range(top.childCount())
+        if top.child(index).data(0, Qt.ItemDataRole.UserRole) is downloads
+    ]
+    assert opened[0].isExpanded()
+
+
+def ignore_real_temp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pytest folders live in %TEMP%, where the rules call everything safe."""
+    monkeypatch.setattr(knowledge, "_in_system_temp", lambda _parts: False)
+
+
+def test_investigate_finds_safe_and_large_items(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ignore_real_temp(monkeypatch)
+    cache = home / "AppData" / "Local" / "SomeApp" / "Cache"
+    cache.mkdir(parents=True)
+    (cache / "blob").write_bytes(b"x" * 50_000)
+    game = home / "Games" / "Wrapper" / "Title"
+    game.mkdir(parents=True)
+    (game / "data.pak").write_bytes(b"x" * 90_000)
+    scan = scan_tree(home)
+    safe = known_safe(scan.root, "uk", min_bytes=10_000)
+    assert [item.node.name for item in safe] == ["Cache"]
+    assert safe[0].risk is RiskLevel.SAFE and safe[0].note
+    large = biggest(scan.root, "en", skip=(safe[0].node,))
+    names = [item.node.name for item in large]
+    # Wrapper folders are looked through, and nothing is listed twice.
+    assert names[0] == "Title" and "Cache" not in names and "Games" not in names
+    assert all(item.node is not safe[0].node.parent for item in large)
+    assert len(biggest(scan.root, "en", limit=2)) == 2
+    everything, rest = investigate(scan.root, "uk")
+    assert not everything and rest  # all below the real size threshold
+
+
+def test_model_can_only_be_stricter(home: Path) -> None:
+    scan = scan_tree(home)
+    junk = node(scan, "AppData", "Local", "Temp")
+    other = node(scan, "Downloads")
+    findings = [
+        Finding(junk, RiskLevel.SAFE, "rule note"),
+        Finding(other, RiskLevel.REVIEW, "other note"),
+    ]
+    candidates = candidates_for(findings)
+    assert [item.id for item in candidates] == ["n0", "n1"]
+
+    def verdict(item_id: str, risk: RiskLevel) -> Verdict:
+        return Verdict(item_id=item_id, final_risk=risk, rule_risk=risk, reason="because")
+
+    advice = Advice(
+        used=True,
+        provider="ollama",
+        summary="short",
+        verdicts={"n0": verdict("n0", RiskLevel.KEEP)},
+    )
+    rows = merge(findings, advice)
+    assert [row.risk for row in rows] == [RiskLevel.REVIEW, RiskLevel.KEEP]
+    assert "because" in rows[1].note and rows[0].note == "other note"
+    offline = merge(findings, Advice(used=False))
+    assert offline[0].node is junk and offline[0].note == "rule note"
+    assert outer_size([junk, junk.parent]) == junk.parent.size
+
+
+@pytest.mark.ui
+def test_disk_page_analysis(
+    qtbot: QtBot, services: Services, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(analyzer_ui, "MessageBox", Confirm)
+    ignore_real_temp(monkeypatch)
+    cache = home / "AppData" / "Local" / "SomeApp" / "Cache"
+    cache.mkdir(parents=True)
+    (cache / "blob").write_bytes(b"x" * 50_000)
+    monkeypatch.setattr(
+        analyzer_ui,
+        "investigate",
+        lambda folder, language: (
+            known_safe(folder, language, min_bytes=10_000),
+            biggest(folder, language, limit=3),
+        ),
+    )
+    services.analyzer = service(services.db, home, [])
+    services.advisor = advisor(services.db)
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.resize(1300, 800)
+    window.show()
+    window.show_page("analyzer")
+    page = window.analyzer_page
+    page.analyze_folder()  # nothing scanned yet
+    assert page.tab == "insight" and not page.insight.rows
+    page.set_target(str(home))
+    page.start_scan()
+    qtbot.waitUntil(lambda: page.scan is not None and not page._busy, timeout=5000)
+    page.insight.run_button.click()
+    qtbot.waitUntil(lambda: bool(page.insight.rows) and not page._analysing, timeout=5000)
+    assert "Cache" in page.insight.summary.text()
+    assert page.insight.safe_button.isEnabled()
+    page.insight.safe_button.click()
+    chosen = page.targets()
+    mine = node(page.scan, "AppData", "Local", "SomeApp", "Cache")
+    assert mine in chosen and {item.name for item in chosen} == {"Cache"}
+    window.retranslate()
+    page.select_safe()
+    before = len(page.insight.rows)
+    app = mine.parent
+    assert app is not None
+    page.recycle_current()
+    qtbot.waitUntil(lambda: not page._busy and mine not in app.children, timeout=5000)
+    assert len(page.insight.rows) < before
+    assert mine not in [row.node for row in page.insight.rows]
+    page._on_analysis_failed("boom")
+    assert page.insight.run_button.isEnabled()
+
+
+def test_folders_with_real_data_are_not_called_caches(monkeypatch: pytest.MonkeyPatch) -> None:
+    ignore_real_temp(monkeypatch)
+    package = Path(r"C:\Users\me\AppData\Local\Packages\Some.App_1\LocalCache")
+    saves = package / "Roaming" / "saves" / "world"
+    install = Path(r"C:\Users\me\AppData\Local\Game\InstallCache")
+    for path in (package, saves, install):
+        assert describe(path, is_dir=True).risk is not RiskLevel.SAFE, path
+    # A real cache inside them is still recognised.
+    assert describe(package / "GPUCache", is_dir=True).risk is RiskLevel.SAFE
