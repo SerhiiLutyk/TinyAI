@@ -8,6 +8,7 @@ UI (PySide6 + Fluent Widgets)
      ├─ cleaner/   сканер, категорії, пошук дублікатів і великих файлів
      ├─ actions/   автозавантаження, живлення, записи скасування
      ├─ ai/        промпти, провайдери, перевірка схем
+     ├─ ml/        власний класифікатор: ознаки, навчання, іспит
      ├─ system/    обладнання, процеси, SMART, живлення
      ├─ safety/    allowlist, denylist, валідатор, вердикти, undo
      └─ core/      конфігурація, SQLite, i18n, журнали
@@ -55,7 +56,8 @@ flowchart TD
 | Файл | Вміст |
 |---|---|
 | `config.json` | налаштування (без ключів) |
-| `tidyai.sqlite3` | `scans`, `scan_items`, `audit_log`, `actions`, `ai_requests`, `metrics`, `reports` |
+| `tidyai.sqlite3` | `scans`, `scan_items`, `audit_log`, `actions`, `ai_requests`, `metrics`, `reports`, `decisions` |
+| `model.json` | навчена власна модель |
 | `logs\` | журнали з ротацією |
 | `disabled_startup\` | вимкнені ярлики автозавантаження |
 

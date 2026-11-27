@@ -20,7 +20,11 @@ from tidyai.core.events import EventBus
 from tidyai.core.i18n import configure
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from tidyai.ai.advisor import AiAdvisor
+    from tidyai.ml import ModelService
+    from tidyai.safety import RiskLevel
     from tidyai.system.hardware import SystemInfoCollector
     from tidyai.system.processes import ProcessInfo
     from tidyai.system.startup import StartupEntry
@@ -48,6 +52,8 @@ class Services:
     #: Starts another copy of TidyAI with these flags (window / tray mode).
     switcher: Callable[[list[str]], bool] | None = None
     _advisor_cache: tuple[tuple[object, ...], AiAdvisor] | None = None
+    #: The locally trained model; created on first use.
+    model: object | None = None
     admin_checker: Callable[[], bool] | None = None
     elevator: Callable[[], bool] | None = None
 
@@ -82,6 +88,20 @@ class Services:
                     close()
             self._advisor_cache = (signature, self.build_advisor())
         return self._advisor_cache[1]
+
+    def get_model(self) -> ModelService:
+        if self.model is None:
+            from tidyai.ml import ModelService  # noqa: PLC0415
+            from tidyai.ml.harvest import harvest  # noqa: PLC0415
+
+            self.model = ModelService(self.db, harvest=harvest)
+        return cast("ModelService", self.model)
+
+    def model_opinion(self, path: Path, size_bytes: int) -> tuple[RiskLevel, float] | None:
+        """The local model's view, if the user switched it on and it is sure."""
+        if not self.config.ml.enabled:
+            return None
+        return self.get_model().opinion(path, size_bytes)
 
     def get_collector(self) -> SystemInfoCollector:
         if self.collector is None:

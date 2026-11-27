@@ -54,6 +54,7 @@ from tidyai.safety import RiskLevel, SafetyPolicy
 from tidyai.ui.theme import ACCENT_PRESETS, SPACE_M, SPACE_S, apply_theme
 from tidyai.ui.widgets.cards import Card, Label, translated
 from tidyai.ui.widgets.local_model import LocalModelCard
+from tidyai.ui.widgets.ml_card import LocalMLCard
 from tidyai.ui.widgets.page import Page
 from tidyai.ui.widgets.payload_dialog import PayloadPreviewDialog
 from tidyai.ui.widgets.workers import Worker
@@ -131,6 +132,8 @@ class SettingsPage(Page):
         self._testing = False
 
         self._build_llm_section()
+        self.model_card = LocalMLCard(self.services)
+        self.body.addWidget(self.model_card)
         self._build_privacy_section()
         self._build_safety_section()
         self._build_appearance_section()
@@ -491,6 +494,7 @@ class SettingsPage(Page):
         self._persist()
 
     def on_shown(self) -> None:
+        self.model_card.refresh()
         # The preview dialog can switch this off from another page.
         self._loading = True
         self.preview_switch.setChecked(self.config.llm.always_preview)
@@ -785,6 +789,7 @@ class SettingsPage(Page):
         self._translate_switches()
         self._translate_suffixes()
         self.local_card.retranslate()
+        self.model_card.retranslate()
         self.key_edit.setPlaceholderText(tr("settings.key_placeholder"))
         self.save_key_button.setText(tr("settings.save_key"))
         self.test_button.setText(tr("settings.test_connection"))

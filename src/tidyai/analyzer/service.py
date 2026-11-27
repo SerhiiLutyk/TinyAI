@@ -104,6 +104,8 @@ class AnalyzerService:
     # ------------------------------------------------------------------
     def check_delete(self, node: DiskNode, *, permanent: bool = False) -> DeleteCheck:
         """May this item be removed?  Deterministic and final."""
+        if self.db.kept_paths().protects(node.path):
+            return DeleteCheck(False, "user_keep")
         if self.info(node).risk is RiskLevel.KEEP:
             return DeleteCheck(False, "rule_keep")
         policy = self._policy_factory()

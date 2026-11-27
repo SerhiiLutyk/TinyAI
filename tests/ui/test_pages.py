@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QPoint, QRect, Qt
-from PySide6.QtWidgets import QDialog, QTreeWidgetItem
+from PySide6.QtWidgets import QDialog, QLabel, QTreeWidgetItem
 from pytestqt.qtbot import QtBot
 
 import tidyai.ui.pages.analyzer as analyzer_ui
@@ -487,3 +487,30 @@ def test_optimizer_select_all_counts(qtbot: QtBot, wired: Services) -> None:
     page.toggle_all()
     assert not any(box.isChecked() for box in boxes)
     assert "(" not in page.apply_button.text()
+
+
+def test_long_names_stay_inside_the_disk_panel(
+    qtbot: QtBot, services: Services, tmp_path: Path
+) -> None:
+    name = "netrtwlane01.inf_amd64_e88ba65a7546f702" + "x" * 60
+    (tmp_path / "data" / name).mkdir(parents=True)
+    (tmp_path / "data" / name / "a.inf").write_bytes(b"x")
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.resize(1280, 900)
+    window.show()
+    window.show_page("analyzer")
+    page = window.analyzer_page
+    page.set_target(str(tmp_path / "data"))
+    page.start_scan()
+    qtbot.waitUntil(lambda: page.scan is not None and not page._busy, timeout=5000)
+    page.select(page.scan.root.children[0])
+    page._bubble(f"Folder {name} holds a driver.", mine=False)
+    qtbot.wait(200)
+    area = page.chat_scroll
+    # Only texts are measured: without fonts, offscreen buttons are far too wide.
+    room = area.viewport().width()
+    for label in area.widget().findChildren(QLabel):
+        assert label.minimumSizeHint().width() <= room, label.text()
+    assert page.name_label.minimumSizeHint().width() <= page.inspector.width()
+    assert page.name_label.toolTip() == name

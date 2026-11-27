@@ -20,8 +20,9 @@ from typing import Any
 from loguru import logger
 
 from tidyai.core import paths
+from tidyai.core.decisions import KeptPaths, path_key
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS scans (
@@ -103,6 +104,16 @@ CREATE TABLE IF NOT EXISTS reports (
     path TEXT NOT NULL,
     meta_json TEXT NOT NULL DEFAULT '{}'
 );
+
+CREATE TABLE IF NOT EXISTS decisions (
+    path_key TEXT PRIMARY KEY,
+    path TEXT NOT NULL,
+    verdict TEXT NOT NULL CHECK (verdict IN ('safe', 'review', 'keep')),
+    rule_risk TEXT,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scan_items_path ON scan_items(path);
 """
 
 
@@ -147,6 +158,15 @@ class ScanRecord:
     item_count: int
     freed_bytes: int
     summary: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Decision:
+    path: str
+    verdict: str
+    rule_risk: str | None
+    size_bytes: int
+    ts: str
 
 
 class Database:
@@ -298,6 +318,41 @@ class Database:
             (scan_id, limit),
         )
         return [dict(row) for row in rows]
+
+    def training_items(self, limit: int) -> list[dict[str, Any]]:
+        """The latest record of every path ever found, newest first."""
+        rows = self.query(
+            "SELECT path, size_bytes, risk FROM scan_items WHERE id IN "
+            "(SELECT max(id) FROM scan_items GROUP BY path) ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return [dict(row) for row in rows]
+
+    # -- the user's decisions ---------------------------------------------
+    def set_decision(
+        self, path: str, verdict: str, *, size_bytes: int = 0, rule_risk: str | None = None
+    ) -> None:
+        """Remember (or replace) what the user said about one path."""
+        self.execute(
+            "INSERT INTO decisions (path_key, path, verdict, rule_risk, size_bytes, ts) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(path_key) DO UPDATE SET "
+            "verdict = excluded.verdict, rule_risk = excluded.rule_risk, "
+            "size_bytes = excluded.size_bytes, ts = excluded.ts",
+            (path_key(path), path, verdict, rule_risk, size_bytes, utc_now()),
+        )
+
+    def remove_decision(self, path: str) -> None:
+        self.execute("DELETE FROM decisions WHERE path_key = ?", (path_key(path),))
+
+    def list_decisions(self) -> list[Decision]:
+        rows = self.query(
+            "SELECT path, verdict, rule_risk, size_bytes, ts FROM decisions ORDER BY ts DESC"
+        )
+        return [Decision(**dict(row)) for row in rows]
+
+    def kept_paths(self) -> KeptPaths:
+        rows = self.query("SELECT path FROM decisions WHERE verdict = 'keep'")
+        return KeptPaths(row["path"] for row in rows)
 
     # -- metrics --------------------------------------------------------
     def add_metrics(self, label: str, data: Mapping[str, Any]) -> int:

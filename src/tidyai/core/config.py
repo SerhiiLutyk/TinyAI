@@ -161,6 +161,13 @@ class MemoryConfig(BaseModel):
     hotkey: bool = False
 
 
+class MLConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    #: Let the locally trained model add its (only stricter) opinion.
+    enabled: bool = False
+
+
 class AppConfig(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -171,6 +178,7 @@ class AppConfig(BaseModel):
     scan: ScanConfig = Field(default_factory=ScanConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    ml: MLConfig = Field(default_factory=MLConfig)
 
 
 class SecretStore(Protocol):
