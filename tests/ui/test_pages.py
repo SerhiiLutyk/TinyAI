@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from PySide6.QtWidgets import QDialog
+from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtWidgets import QDialog, QTreeWidgetItem
 from pytestqt.qtbot import QtBot
 
+import tidyai.ui.pages.analyzer as analyzer_ui
 import tidyai.ui.pages.history as history_ui
 import tidyai.ui.pages.optimizer as optimizer_ui
 from tests.unit.test_optimizer import RUN, FakePower, FakeRegistry, entry
@@ -250,3 +253,95 @@ def test_disk_item_menu(qtbot: QtBot, services: Services, tmp_path: Path) -> Non
     menu = page.item_menu(node)
     assert len(menu.menuActions()) == 5
     assert page.current is node
+
+
+def test_disk_check_boxes_delete_several_and_stay_in_the_folder(
+    qtbot: QtBot, services: Services, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Yes(Confirm):
+        yesButton = cancelButton = SimpleNamespace(setText=lambda _text: None)
+
+    monkeypatch.setattr(analyzer_ui, "MessageBox", Yes)
+    inner = tmp_path / "data" / "outer" / "inner"
+    inner.mkdir(parents=True)
+    for index in range(6):
+        (inner / f"f{index}.bin").write_bytes(b"x" * (600 - index))
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.resize(1500, 1000)
+    window.show()
+    window.show_page("analyzer")
+    page = window.analyzer_page
+    page.set_target(str(tmp_path / "data"))
+    page.start_scan()
+    qtbot.waitUntil(lambda: page.scan is not None and not page._busy, timeout=5000)
+    table = page.tables["folder"]
+    folder = page.scan.root.children[0].children[0]
+    page.reveal(folder.children[0])
+    qtbot.wait(100)
+
+    def row_of(node: object) -> QTreeWidgetItem:
+        return next(
+            row for row in page._rows(table) if row.data(0, Qt.ItemDataRole.UserRole) is node
+        )
+
+    first, second, third = folder.children[1], folder.children[3], folder.children[4]
+
+    def shown(node: object) -> QRect:
+        table.scrollToItem(row_of(node))
+        qtbot.waitUntil(
+            lambda: table.viewport().rect().contains(table.visualItemRect(row_of(node)).center())
+        )
+        return table.visualItemRect(row_of(node))
+
+    for node in (first, second):
+        # A real click on the box, where the Fluent delegate draws it.
+        rect = shown(node)
+        left = table.visualRect(table.indexFromItem(row_of(node))).x()
+        qtbot.mouseClick(
+            table.viewport(),
+            Qt.MouseButton.LeftButton,
+            pos=QPoint(left + 32, rect.center().y()),
+        )
+    assert list(page.marked.values()) == [first, second]
+    # Clicking another row looks at it and keeps the ticks.
+    qtbot.mouseClick(
+        table.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=shown(third).center(),
+    )
+    assert page.current is third and len(page.marked) == 2
+    assert page.mark_bar.isVisible() and "2" in page.mark_label.text()
+    # The same item is ticked in the list of the largest files too.
+    largest = page.tables["largest"]
+    ticked = [
+        row.data(0, Qt.ItemDataRole.UserRole)
+        for row in page._rows(largest)
+        if row.checkState(0) == Qt.CheckState.Checked
+    ]
+    assert sorted(node.name for node in ticked) == ["f1.bin", "f3.bin"]
+
+    paths = [first.path, second.path]
+    kept = third.path
+    page.delete_marked_forever()
+    qtbot.waitUntil(lambda: not paths[1].exists() and not page._busy, timeout=5000)
+    qtbot.waitUntil(lambda: not page.marked, timeout=5000)
+    assert not paths[0].exists() and kept.exists()
+    assert not page.mark_bar.isVisible()
+    assert page.folder is page.scan.root and row_of(folder).isExpanded()
+
+    # Unticking everything hides the bar.
+    row_of(third).setCheckState(0, Qt.CheckState.Checked)
+    assert page.mark_bar.isVisible()
+    page.clear_marks()
+    assert not page.mark_bar.isVisible()
+    assert row_of(third).checkState(0) == Qt.CheckState.Unchecked
+
+    # Deleting the opened folder from another tab keeps that tab.
+    page.open_folder(folder)
+    page.show_tab("largest")
+    page.marked[id(folder)] = folder
+    page.delete_marked_forever()
+    qtbot.waitUntil(lambda: not inner.exists() and not page._busy, timeout=5000)
+    qtbot.waitUntil(lambda: not page.marked, timeout=5000)
+    assert page.tab == "largest" and page.folder is not None and page.folder.name == "outer"

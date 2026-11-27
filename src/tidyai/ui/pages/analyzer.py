@@ -14,6 +14,7 @@ from PySide6.QtCore import QPoint, QSize, Qt, QThreadPool, QTimer
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QBoxLayout,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -38,6 +39,7 @@ from qfluentwidgets import (
     PushButton,
     RoundMenu,
     SegmentedWidget,
+    TransparentPushButton,
     TransparentToolButton,
     TreeWidget,
 )
@@ -84,6 +86,8 @@ QUICK = ("analyzer.q_what", "analyzer.q_delete", "analyzer.q_free")
 LIST_LIMIT = 300
 #: Names listed in the confirmation and the inspector before "and N more".
 NAMES_SHOWN = 8
+#: Tables whose rows have a check box.
+MARKABLE = ("folder", "largest", "insight")
 #: Page width from which the inspector gets more room.
 WIDE_PAGE = 1380
 MIN_PAGE = 640
@@ -116,6 +120,8 @@ class AnalyzerPage(Page):
         self.current: DiskNode | None = None
         #: Filled only while several items are selected at once.
         self.chosen: list[DiskNode] = []
+        #: Ticked check boxes.  They stay while folders are opened and closed.
+        self.marked: dict[int, DiskNode] = {}
         self.tab = "folder"
         self._busy = False
         self._asking = False
@@ -302,6 +308,7 @@ class AnalyzerPage(Page):
                 # Ctrl and Shift select several items, as in Explorer.
                 table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
             table.itemSelectionChanged.connect(lambda value=name: self._on_row(value))
+            table.itemChanged.connect(self._on_mark)
             table.itemDoubleClicked.connect(lambda row, _column: self._on_double(row))
             table.itemActivated.connect(lambda row, _column: self._on_double(row))
             table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -320,6 +327,7 @@ class AnalyzerPage(Page):
             else:
                 self.stack.addWidget(table)
         list_card.content.addWidget(self.stack, 1)
+        list_card.content.addWidget(self._build_mark_bar())
         self.browser.addWidget(list_card)
         self.browser.addWidget(map_card)
         self.browser.setStretchFactor(0, 1)
@@ -328,13 +336,42 @@ class AnalyzerPage(Page):
         self._set_headers()
         return self.browser
 
+    def _build_mark_bar(self) -> QWidget:
+        """Appears under the list while something is ticked."""
+        self.mark_bar = QWidget()
+        self.mark_bar.setObjectName("transparent")
+        # One line in a wide window, two when the buttons would be cut off.
+        self._mark_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.mark_bar)
+        self._mark_layout.setContentsMargins(0, 0, 0, 0)
+        self._mark_layout.setSpacing(SPACE_S)
+        summary, row = QHBoxLayout(), QHBoxLayout()
+        row.setSpacing(SPACE_S)
+        self.mark_label = Label(role="strong", wrap=True)
+        summary.addWidget(self.mark_label, 1)
+        self.unmark_button = translated(TransparentPushButton(""), "analyzer.unmark")
+        self.unmark_button.clicked.connect(self.clear_marks)
+        summary.addWidget(self.unmark_button)
+        self.mark_recycle_button = translated(PushButton(FluentIcon.DELETE, ""), "analyzer.recycle")
+        self.mark_recycle_button.clicked.connect(self.recycle_marked)
+        row.addWidget(self.mark_recycle_button)
+        self.mark_forever_button = translated(
+            PrimaryPushButton(FluentIcon.CLOSE, ""), "analyzer.delete_forever"
+        )
+        self.mark_forever_button.clicked.connect(self.delete_marked_forever)
+        row.addWidget(self.mark_forever_button)
+        self._mark_layout.addLayout(summary, 1)
+        self._mark_layout.addLayout(row)
+        self.mark_bar.setVisible(False)
+        return self.mark_bar
+
     def _delete_shortcut(self, widget: QWidget) -> None:
+        """The keys act on the ticked items, or on the selection if none are."""
         shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), widget)
         shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
-        shortcut.activated.connect(self.recycle_current)
+        shortcut.activated.connect(self.recycle_marked)
         forever = QShortcut(QKeySequence("Shift+Delete"), widget)
         forever.setContext(Qt.ShortcutContext.WidgetShortcut)
-        forever.activated.connect(self.delete_current_forever)
+        forever.activated.connect(self.delete_marked_forever)
 
     def resizeEvent(self, event: object) -> None:
         super().resizeEvent(event)  # type: ignore[arg-type]
@@ -347,6 +384,8 @@ class AnalyzerPage(Page):
         table = self.tables["folder"]
         table.setColumnHidden(FILES_COLUMN, narrow)
         table.setColumnHidden(DATE_COLUMN, narrow)
+        direction = QBoxLayout.Direction
+        self._mark_layout.setDirection(direction.TopToBottom if narrow else direction.LeftToRight)
 
     def _build_inspector(self) -> Card:
         card = Card(padding=18)
@@ -535,6 +574,7 @@ class AnalyzerPage(Page):
         self._show_capacity()
         self._summary()
         self.insight.clear()
+        self.clear_marks()
         self._fill_global_tables()
         self.open_folder(self.scan.root)
         self._show_item(None)
@@ -598,6 +638,7 @@ class AnalyzerPage(Page):
         row.setData(2, COLOR_ROLE, fill)
         row.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row.setToolTip(0, str(node.path))
+        row.setCheckState(0, self._mark_state(node))
         return row
 
     def _fill_folder(self) -> None:
@@ -771,19 +812,13 @@ class AnalyzerPage(Page):
         )
         return menu
 
-    def selection_menu(self) -> RoundMenu:
-        """What can be done with several selected items together."""
+    def selection_menu(self, *, marked: bool = False) -> RoundMenu:
+        """What can be done with several selected or ticked items together."""
         menu = RoundMenu(parent=self)
-        menu.addAction(
-            Action(FluentIcon.DELETE, tr("analyzer.recycle"), triggered=self.recycle_current)
-        )
-        menu.addAction(
-            Action(
-                FluentIcon.CLOSE,
-                tr("analyzer.delete_forever"),
-                triggered=self.delete_current_forever,
-            )
-        )
+        recycle = self.recycle_marked if marked else self.recycle_current
+        forever = self.delete_marked_forever if marked else self.delete_current_forever
+        menu.addAction(Action(FluentIcon.DELETE, tr("analyzer.recycle"), triggered=recycle))
+        menu.addAction(Action(FluentIcon.CLOSE, tr("analyzer.delete_forever"), triggered=forever))
         return menu
 
     def _show_menu(self, table: TreeWidget, point: QPoint) -> None:
@@ -791,13 +826,22 @@ class AnalyzerPage(Page):
         node = row.data(0, Qt.ItemDataRole.UserRole) if row is not None else None
         if node is None:
             return
-        menu = self.selection_menu() if node in self.chosen else self.item_menu(node)
+        if id(node) in self.marked and len(self.marked) > 1:
+            menu = self.selection_menu(marked=True)
+        elif node in self.chosen:
+            menu = self.selection_menu()
+        else:
+            menu = self.item_menu(node)
         menu.exec(table.viewport().mapToGlobal(point))
 
     # -- inspector ------------------------------------------------------------
     def targets(self) -> list[DiskNode]:
-        """What the delete buttons act on; a folder covers anything inside it."""
-        picked = self.chosen or ([self.current] if self.current else [])
+        """What the inspector's buttons act on."""
+        return self._outermost(self.chosen or ([self.current] if self.current else []))
+
+    @staticmethod
+    def _outermost(picked: list[DiskNode]) -> list[DiskNode]:
+        """A folder covers anything inside it; the scanned root is never included."""
         marked = {id(node) for node in picked}
         outer: list[DiskNode] = []
         for node in picked:
@@ -807,6 +851,49 @@ class AnalyzerPage(Page):
             if parent is None and node.parent is not None:
                 outer.append(node)
         return outer
+
+    # -- check boxes ------------------------------------------------------------
+    def _mark_state(self, node: DiskNode) -> Qt.CheckState:
+        return Qt.CheckState.Checked if id(node) in self.marked else Qt.CheckState.Unchecked
+
+    def _on_mark(self, row: QTreeWidgetItem, column: int) -> None:
+        node = row.data(0, Qt.ItemDataRole.UserRole)
+        if column != 0 or node is None:
+            return
+        ticked = row.checkState(0) == Qt.CheckState.Checked
+        if ticked == (id(node) in self.marked):
+            return  # some other property of the row changed
+        if ticked:
+            self.marked[id(node)] = node
+        else:
+            del self.marked[id(node)]
+        self._sync_marks()
+
+    def clear_marks(self) -> None:
+        self.marked.clear()
+        self._sync_marks()
+
+    def _sync_marks(self) -> None:
+        """The same item looks the same in every tab; the bar shows the total."""
+        for name in MARKABLE:
+            table = self.tables[name]
+            table.blockSignals(True)
+            for row in self._rows(table):
+                node = row.data(0, Qt.ItemDataRole.UserRole)
+                if node is not None:
+                    row.setCheckState(0, self._mark_state(node))
+            table.blockSignals(False)
+            table.viewport().update()
+        targets = self._outermost(list(self.marked.values()))
+        self.mark_bar.setVisible(bool(self.marked))
+        self.mark_label.setText(
+            tr(
+                "analyzer.marked",
+                count=len(self.marked),
+                size=format_bytes(sum(node.size for node in targets)),
+            )
+        )
+        self.mark_label.setToolTip(self._names(targets))
 
     def select_many(self, nodes: list[DiskNode]) -> None:
         self.current = None
@@ -880,6 +967,8 @@ class AnalyzerPage(Page):
         has = node is not None and not self._busy
         self.explorer_button.setEnabled(node is not None)
         removable = not self._busy and bool(self.targets())
+        for widget in (self.mark_recycle_button, self.mark_forever_button):
+            widget.setEnabled(not self._busy)
         self.delete_button.setEnabled(removable)
         fresh = node is not None and not self._histories.get(str(node.path))
         self.forever_button.setEnabled(removable)
@@ -901,13 +990,21 @@ class AnalyzerPage(Page):
 
     # -- removal --------------------------------------------------------------
     def recycle_current(self) -> None:
-        self._start_removal(permanent=False)
+        self._start_removal(self.targets(), permanent=False)
 
     def delete_current_forever(self) -> None:
-        self._start_removal(permanent=True)
+        self._start_removal(self.targets(), permanent=True)
 
-    def _start_removal(self, *, permanent: bool) -> None:
-        nodes = self.targets()
+    def recycle_marked(self) -> None:
+        self._start_removal(self._marked_targets(), permanent=False)
+
+    def delete_marked_forever(self) -> None:
+        self._start_removal(self._marked_targets(), permanent=True)
+
+    def _marked_targets(self) -> list[DiskNode]:
+        return self._outermost(list(self.marked.values())) if self.marked else self.targets()
+
+    def _start_removal(self, nodes: list[DiskNode], *, permanent: bool) -> None:
         if not nodes or self._busy:
             return
         self._set_busy(True)
@@ -1011,6 +1108,7 @@ class AnalyzerPage(Page):
             return False
 
         # Decided before the nodes are unlinked from their parents.
+        self.marked = {key: node for key, node in self.marked.items() if not lost(node)}
         folder = self.folder
         while folder is not None and lost(folder):
             folder = folder.parent
@@ -1033,11 +1131,14 @@ class AnalyzerPage(Page):
         self.insight.forget(dropped)
         if folder is not self.folder:
             if folder is not None:
+                tab = self.tab
                 self.open_folder(folder)
+                self.show_tab(tab)  # stay where the user was
         elif folder is not None:
             self.treemap.set_folder(folder)
             self.crumbs.set_node(folder, format_bytes(folder.size))
             self._refresh_rows()
+        self._sync_marks()
 
     @staticmethod
     def _rows(table: TreeWidget) -> list[QTreeWidgetItem]:
@@ -1131,6 +1232,7 @@ class AnalyzerPage(Page):
             rows = merge(findings, advice)
             keep = {id(item.node) for item in present}
             self.insight.show_result(folder, [row for row in rows if id(row.node) in keep], advice)
+            self._sync_marks()
         else:
             self.insight.clear()
         self._update_buttons()
@@ -1249,6 +1351,7 @@ class AnalyzerPage(Page):
         for name in TABS:
             self.tabs.widget(name).setText(tr(f"analyzer.tab_{name}"))
         self._set_headers()
+        self._sync_marks()
         self.insight.retell()
         self.insight.set_waiting(self._analysing)
         self.input.setPlaceholderText(tr("analyzer.ask_placeholder"))
