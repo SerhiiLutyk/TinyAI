@@ -368,7 +368,7 @@ class AnalyzerPage(Page):
         self.note_label = Label(role="muted", wrap=True)
         self.verdict_box.content.addWidget(self.note_label)
         body.addWidget(self.verdict_box)
-        buttons = QHBoxLayout()
+        buttons = QVBoxLayout()
         buttons.setSpacing(SPACE_S)
         self.explorer_button = translated(
             PushButton(FluentIcon.FOLDER, ""), "common.open_in_explorer"
