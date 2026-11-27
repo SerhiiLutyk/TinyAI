@@ -310,6 +310,9 @@ class AnalyzerPage(Page):
         shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), widget)
         shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         shortcut.activated.connect(self.recycle_current)
+        forever = QShortcut(QKeySequence("Shift+Delete"), widget)
+        forever.setContext(Qt.ShortcutContext.WidgetShortcut)
+        forever.activated.connect(self.delete_current_forever)
 
     def resizeEvent(self, event: object) -> None:
         super().resizeEvent(event)  # type: ignore[arg-type]
@@ -376,6 +379,12 @@ class AnalyzerPage(Page):
         buttons.addWidget(self.explorer_button)
         buttons.addWidget(self.delete_button)
         body.addLayout(buttons)
+        self.forever_button = translated(
+            PrimaryPushButton(FluentIcon.CLOSE, ""), "analyzer.delete_forever"
+        )
+        self.forever_button.setToolTip(tr("analyzer.delete_forever_hint"))
+        self.forever_button.clicked.connect(self.delete_current_forever)
+        body.addWidget(self.forever_button)
         self.blocked_label = Label(role="caption", wrap=True)
         body.addWidget(self.blocked_label)
 
@@ -702,6 +711,13 @@ class AnalyzerPage(Page):
         menu.addAction(
             Action(FluentIcon.DELETE, tr("analyzer.recycle"), triggered=self.recycle_current)
         )
+        menu.addAction(
+            Action(
+                FluentIcon.CLOSE,
+                tr("analyzer.delete_forever"),
+                triggered=self.delete_current_forever,
+            )
+        )
         return menu
 
     def _show_menu(self, table: TreeWidget, point: QPoint) -> None:
@@ -756,7 +772,14 @@ class AnalyzerPage(Page):
         self.explorer_button.setEnabled(node is not None)
         self.delete_button.setEnabled(has and node is not None and node.parent is not None)
         fresh = node is not None and not self._histories.get(str(node.path))
-        for widget in (self.explorer_button, self.delete_button, self.input, self.send_button):
+        self.forever_button.setEnabled(self.delete_button.isEnabled())
+        for widget in (
+            self.explorer_button,
+            self.delete_button,
+            self.forever_button,
+            self.input,
+            self.send_button,
+        ):
             widget.setVisible(node is not None)
         for chip in self.chips:
             chip.setEnabled(has and not self._asking)
@@ -770,11 +793,19 @@ class AnalyzerPage(Page):
 
     # -- removal --------------------------------------------------------------
     def recycle_current(self) -> None:
+        self._start_removal(permanent=False)
+
+    def delete_current_forever(self) -> None:
+        self._start_removal(permanent=True)
+
+    def _start_removal(self, *, permanent: bool) -> None:
         node = self.current
-        if node is None or self._busy:
+        if node is None or self._busy or node.parent is None:
             return
         self._set_busy(True)
-        worker = Worker(lambda: (node, self.service.check_delete(node)))
+        worker = Worker(
+            lambda: (node, permanent, self.service.check_delete(node, permanent=permanent))
+        )
         worker.signals.finished.connect(self._on_checked)
         worker.signals.failed.connect(self._on_failed)
         QThreadPool.globalInstance().start(worker)
@@ -784,24 +815,36 @@ class AnalyzerPage(Page):
         text = tr(key)
         return tr("analyzer.block_other", reason=reason) if text == key else text
 
+    def _confirm_removal(self, node: DiskNode, permanent: bool, check: DeleteCheck) -> bool:
+        key = "analyzer.confirm_forever" if permanent else "analyzer.confirm_body"
+        body = tr(key, path=str(node.path), size=format_bytes(node.size))
+        for reason in check.warnings:
+            body += "\n\n" + tr(f"analyzer.warn_{reason}")
+        title = tr("analyzer.delete_forever" if permanent else "analyzer.recycle")
+        box = MessageBox(title, body, self.window())
+        if permanent:
+            box.yesButton.setText(tr("analyzer.delete_forever"))
+            box.cancelButton.setText(tr("common.cancel"))
+        return bool(box.exec())
+
     def _on_checked(self, payload: object) -> None:
-        node, check = cast(tuple[DiskNode, DeleteCheck], payload)
+        node, permanent, check = cast(tuple[DiskNode, bool, DeleteCheck], payload)
         self._set_busy(False)
         if not check.allowed:
             self.blocked_label.setText(self._explain_block(check.reason))
             self.info("warning", self._explain_block(check.reason))
             return
-        body = tr("analyzer.confirm_body", path=str(node.path), size=format_bytes(node.size))
-        if not MessageBox(tr("analyzer.recycle"), body, self.window()).exec():
+        if not self._confirm_removal(node, permanent, check):
             return
         self._set_busy(True)
-        worker = Worker(lambda: (node, self.service.recycle(node)))
-        worker.signals.finished.connect(self._on_recycled)
+        remove = self.service.delete_permanently if permanent else self.service.recycle
+        worker = Worker(lambda: (node, permanent, remove(node)))
+        worker.signals.finished.connect(self._on_removed)
         worker.signals.failed.connect(self._on_failed)
         QThreadPool.globalInstance().start(worker)
 
-    def _on_recycled(self, payload: object) -> None:
-        node, result = cast(tuple[DiskNode, DeleteCheck], payload)
+    def _on_removed(self, payload: object) -> None:
+        node, permanent, result = cast(tuple[DiskNode, bool, DeleteCheck], payload)
         self._set_busy(False)
         if not result.allowed:
             self.info("error", self._explain_block(result.reason))
@@ -818,7 +861,9 @@ class AnalyzerPage(Page):
                 if largest.topLevelItem(index).data(0, Qt.ItemDataRole.UserRole) is node:
                     largest.takeTopLevelItem(index)
         self._show_item(None)
-        self.info("success", tr("analyzer.recycled", size=format_bytes(node.size)))
+        self._show_capacity()
+        done = "analyzer.deleted" if permanent else "analyzer.recycled"
+        self.info("success", tr(done, size=format_bytes(node.size)))
 
     # -- chat -----------------------------------------------------------------
     def _history(self) -> list[tuple[str, str]]:

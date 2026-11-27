@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 import threading
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from tidyai.ai.plan import build_explain_prompt
 from tidyai.ai.prompt import Prompt
 from tidyai.analyzer import AnalyzerService, Rect, describe, drive, scan_tree, squarify
 from tidyai.analyzer.scan import remove_node
+from tidyai.analyzer.service import remove_forever
 from tidyai.app import acquire_instance
 from tidyai.core.config import LLMConfig, PrivacyConfig
 from tidyai.core.container import Services
@@ -218,6 +220,64 @@ def test_a_program_folder_in_roaming_can_be_recycled(db: Database, home: Path) -
     assert trashed == [str(folder)]
 
 
+def test_permanent_delete(db: Database, home: Path) -> None:
+    project = home / "Downloads" / "old" / "project"
+    (project / ".git").mkdir(parents=True)
+    locked = project / ".git" / "object"
+    locked.write_bytes(b"x")
+    locked.chmod(stat.S_IREAD)
+    copy = project / "Chrome" / "User Data" / "Default"
+    copy.mkdir(parents=True)
+    (copy / "Login Data").write_bytes(b"x")
+    analyzer = service(db, home, [], recycle_guard=lambda _p, _s: TOO_BIG)
+    scan = scan_tree(home)
+    target = node(scan, "Downloads", "old", "project")
+    assert analyzer.check_delete(target).reason == TOO_BIG
+    check = analyzer.check_delete(target, permanent=True)
+    assert check.allowed and set(check.warnings) == {"browser_profile", "vcs_metadata"}
+    assert analyzer.delete_permanently(target).allowed
+    assert not project.exists()
+    assert db.list_audit()[0].action == "delete_permanently"
+    # Gone now: the repeated check refuses.
+    assert not analyzer.delete_permanently(target).allowed
+
+
+def test_live_browser_profiles_and_keys_stay(db: Database, home: Path) -> None:
+    live = home / "AppData" / "Local" / "Browser" / "User Data"
+    live.mkdir(parents=True)
+    (live / "Login Data").write_bytes(b"x")
+    keys = home / "Downloads" / "old" / "keys" / ".ssh"
+    keys.mkdir(parents=True)
+    analyzer = service(db, home, [])
+    scan = scan_tree(home)
+    for names, reason in (
+        (("AppData", "Local", "Browser"), "browser_profile"),
+        (("Downloads", "old", "keys"), "credentials"),
+    ):
+        assert not analyzer.check_delete(node(scan, *names)).allowed
+        check = analyzer.delete_permanently(node(scan, *names))
+        assert check.reason == reason, names
+    assert live.exists() and keys.exists()
+
+
+def test_failed_permanent_delete(db: Database, home: Path) -> None:
+    def busy(_path: Path) -> None:
+        raise PermissionError("busy")
+
+    analyzer = service(db, home, [], remover=busy)
+    scan = scan_tree(home)
+    assert analyzer.delete_permanently(node(scan, "Downloads", "old")).reason == "partly_deleted"
+    assert analyzer.delete_permanently(node(scan, "Downloads", "archive.zip")).reason == "in_use"
+
+
+def test_remove_forever_handles_read_only_files(tmp_path: Path) -> None:
+    single = tmp_path / "one"
+    single.write_text("x")
+    single.chmod(stat.S_IREAD)
+    remove_forever(single)
+    assert not single.exists()
+
+
 def test_recycle_guard_and_failures(db: Database, home: Path) -> None:
     scan = scan_tree(home)
     archive = node(scan, "Downloads", "archive.zip")
@@ -238,7 +298,11 @@ def test_protected_content_blocks_a_folder(db: Database, home: Path) -> None:
     (home / "Downloads" / "old" / ".git").mkdir()
     scan = scan_tree(home)
     check = service(db, home, []).check_delete(node(scan, "Downloads", "old"))
-    assert check.reason == "vcs_metadata"
+    # Allowed only together with a warning the user has to read.
+    assert check.allowed and check.warnings == ("vcs_metadata",)
+    (home / "Downloads" / "old" / ".aws").mkdir()
+    check = service(db, home, []).check_delete(node(scan_tree(home), "Downloads", "old"))
+    assert check.reason == "credentials"
 
 
 def test_recycle_bin_limits() -> None:
@@ -415,6 +479,31 @@ def test_disk_page_browse_chat_and_recycle(
     page.recycle_current()
     qtbot.waitUntil(lambda: not page._busy and bool(page.blocked_label.text()), timeout=5000)
     assert len(trashed) == 1
+    # Delete for good, with the confirmation answered "yes".
+    answers = [False, True]
+    texts: list[str] = []
+
+    class Ask:
+        def __init__(self, _title: str, body: str, _parent: object) -> None:
+            texts.append(body)
+            button = type("Button", (), {"setText": lambda _self, _text: None})
+            self.yesButton, self.cancelButton = button(), button()
+
+        def exec(self) -> bool:
+            return answers.pop(0)
+
+    monkeypatch.setattr(analyzer_ui, "MessageBox", Ask)
+    page.open_folder(downloads)
+    old = node(page.scan, "Downloads", "old")
+    target = old.path
+    page.select(old)
+    page.forever_button.click()
+    qtbot.waitUntil(lambda: len(texts) == 1 and not page._busy, timeout=5000)
+    assert target.exists()
+    page.select(old)
+    page.delete_current_forever()
+    qtbot.waitUntil(lambda: not target.exists() and not page._busy, timeout=5000)
+    assert old not in downloads.children
     window.retranslate()
 
 

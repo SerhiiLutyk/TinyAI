@@ -559,3 +559,24 @@ def test_system_attribute_probe(tmp_path: Path) -> None:
     marked.write_text("x")
     subprocess.run(["attrib", "+S", str(marked)], check=True, capture_output=True)
     assert validator_module._has_system(marked)
+
+
+def test_only_tolerable_findings_can_be_accepted(tmp_path: Path) -> None:
+    folder = tmp_path / "work" / "project"
+    (folder / ".git").mkdir(parents=True)
+    (folder / ".git" / "HEAD").write_text("x")
+    system = SystemPaths(
+        windows_dir=tmp_path / "Windows",
+        program_files=(tmp_path / "Program Files",),
+        program_data=tmp_path / "ProgramData",
+        user_profile=tmp_path / "Users" / "me",
+    )
+    policy = SafetyPolicy(denylist=Denylist(system))
+    policy.add_user_root(tmp_path / "work")
+    assert not policy.check_tree(folder).allowed
+    accepted = policy.check_tree(folder, tolerate=validator_module.TOLERABLE)
+    assert accepted.allowed and accepted.tolerated == ("vcs_metadata",)
+    # Credentials cannot be tolerated, even when asked for and nested deeper.
+    (folder / "x" / ".ssh").mkdir(parents=True)
+    refused = policy.check_tree(folder, tolerate=frozenset({"vcs_metadata", "credentials"}))
+    assert not refused.allowed and refused.rejected[0][1] == "credentials"

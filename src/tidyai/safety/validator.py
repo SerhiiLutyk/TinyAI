@@ -34,6 +34,9 @@ from tidyai.safety.models import (
 
 FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 DEFAULT_MAX_TREE_ENTRIES = 20_000
+#: The only findings inside a folder that an informed user may overrule.
+#: System areas, credentials and cloud folders are never among them.
+TOLERABLE = frozenset({str(RejectReason.VCS_METADATA), str(RejectReason.BROWSER_PROFILE)})
 
 # Fixed, audited power-plan GUIDs.  Duplicated from system.power on purpose:
 # the safety layer must not trust a value imported from the UI/system layer.
@@ -319,11 +322,16 @@ class SafetyPolicy:
         *,
         max_entries: int = DEFAULT_MAX_TREE_ENTRIES,
         should_stop: Callable[[], bool] | None = None,
+        tolerate: frozenset[str] = frozenset(),
     ) -> TreeVerdict:
         """Validate a directory tree before a recursive operation.
 
         Reparse points are never followed.  Locked entries become warnings (the
         cleaner skips them); protected entries reject the operation.
+
+        ``tolerate`` names findings a user may accept after being told about them
+        (only ``TOLERABLE`` ones count).  Such entries are still walked, so
+        anything stricter below them is found.
         """
         root_verdict = self.check_delete(path)
         if not root_verdict.allowed:
@@ -338,6 +346,8 @@ class SafetyPolicy:
 
         rejected: list[tuple[str, str]] = []
         warnings: list[str] = []
+        found: set[str] = set()
+        accepted = tolerate & TOLERABLE
         checked = 0
         truncated = False
         exceptions = self._resolved_roots()
@@ -355,7 +365,9 @@ class SafetyPolicy:
                         entry_path = Path(entry.path)
                         resolved = resolved_current / entry_path.name
                         reason = self._child_reason(entry, entry_path, resolved, exceptions)
-                        if reason is not None:
+                        if reason in accepted:
+                            found.add(reason)
+                        elif reason is not None:
                             rejected.append((str(entry_path), reason))
                             continue
                         try:
@@ -376,6 +388,7 @@ class SafetyPolicy:
             rejected=tuple(rejected),
             warnings=tuple(warnings),
             truncated=truncated,
+            tolerated=tuple(sorted(found)),
         )
 
 

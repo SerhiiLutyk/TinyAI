@@ -251,3 +251,8 @@ switched on, and each run is audited.
 The program list is read-only.  An uninstaller starts only after a confirmation
 dialog, is audited, and cannot be undone by TidyAI.  The assistant only returns
 text and a verdict that can be stricter than the rules, never looser.
+
+## Deleting from the disk page
+
+Permanent deletion needs a confirmation that says it cannot be undone.  Links are
+removed, never followed.  See D-046 for the two findings a user may accept.

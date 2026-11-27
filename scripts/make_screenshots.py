@@ -10,6 +10,7 @@ Usage: ``python scripts/make_screenshots.py [--theme light] [--lang en]``
 from __future__ import annotations
 
 import argparse
+import atexit
 import os
 import shutil
 import sys
@@ -35,6 +36,8 @@ def main() -> int:
     # temporary or personal.  The folder is removed when the script ends.
     public = Path(os.environ.get("PUBLIC") or tempfile.gettempdir())
     work = Path(tempfile.mkdtemp(prefix="tidyai-demo-", dir=public))
+    # Also after an error: demo files must never stay behind.
+    atexit.register(shutil.rmtree, work, ignore_errors=True)
     os.environ["TIDYAI_DATA_DIR"] = str(work / "appdata")
     os.environ["TIDYAI_OFFLINE"] = "1"
     os.environ["TIDYAI_TESTING"] = "1"

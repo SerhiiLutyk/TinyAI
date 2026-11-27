@@ -93,6 +93,8 @@ class TreeVerdict:
     rejected: tuple[tuple[str, str], ...] = ()
     warnings: tuple[str, ...] = ()
     truncated: bool = False
+    #: Reasons that were found but that the caller will put before the user.
+    tolerated: tuple[str, ...] = ()
 
     def summary(self) -> str:
         if self.allowed:

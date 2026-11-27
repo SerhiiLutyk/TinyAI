@@ -323,3 +323,11 @@ program gain administrator rights silently.
 Measured on Windows 11: full window 206 MB working set (133 MB private), tray
 mode 5 MB (44 MB private).  As administrator the file cache call took the cache
 from 242 MB to 0.
+
+## D-046 — Permanent deletion on the disk page
+
+At the user's request the disk page can delete past the Recycle Bin: a button or
+`Shift+Delete`, one confirmation, the same safety check run again, an audit row.
+Two findings inside a folder may now be accepted after a warning: a repository,
+and a browser-like folder that is not under any `AppData`.  Credentials, system
+areas, cloud folders and live browser profiles stay refused.

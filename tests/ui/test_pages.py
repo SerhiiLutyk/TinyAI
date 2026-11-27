@@ -248,5 +248,5 @@ def test_disk_item_menu(qtbot: QtBot, services: Services, tmp_path: Path) -> Non
     qtbot.waitUntil(lambda: page.scan is not None and not page._busy, timeout=5000)
     node = page.scan.root.children[0]
     menu = page.item_menu(node)
-    assert len(menu.menuActions()) == 4
+    assert len(menu.menuActions()) == 5
     assert page.current is node

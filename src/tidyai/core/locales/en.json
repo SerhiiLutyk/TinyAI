@@ -738,7 +738,7 @@
   "apps.blocked_not_found": "The uninstaller file is missing: the program is probably gone and only its entry is left. Check Windows settings.",
   "apps.blocked_elevated_user": "This program belongs to your user while TidyAI runs as administrator. Start TidyAI normally or use Windows settings.",
   "analyzer.col_modified": "Modified",
-  "analyzer.map_hint": "Click a block to find it in the list · double-click opens the folder · right-click for actions · Delete moves to the Recycle Bin",
+  "analyzer.map_hint": "Click a block to find it · double-click opens the folder · right-click for actions · Delete to the Recycle Bin · Shift+Delete for good",
   "memory.to_tray": "Send to tray",
   "memory.to_tray_hint": "The window closes and a small memory process stays near the clock. Scan results are not kept.",
   "memory.minimize_to_tray": "Minimise to the tray",
@@ -748,5 +748,16 @@
   "memory.auto_no_cache": "The “System file cache” area is not selected.",
   "memory.mini_title": "TidyAI · Memory",
   "memory.mini_detail": "Used {used} · free {free} · total {total}",
-  "memory.switch_failed": "Could not open TidyAI."
+  "memory.switch_failed": "Could not open TidyAI.",
+  "analyzer.delete_forever": "Delete permanently",
+  "analyzer.delete_forever_hint": "Skips the Recycle Bin and frees the space at once (Shift+Delete).",
+  "analyzer.confirm_forever": "{path}\n\nSize: {size}. This deletes for good, past the Recycle Bin. It cannot be undone.",
+  "analyzer.deleted": "Deleted, {size} freed.",
+  "analyzer.warn_browser_profile": "Warning: a folder inside looks like a browser profile. If it is a real copy, its passwords and bookmarks will be lost.",
+  "analyzer.warn_vcs_metadata": "Warning: a repository (.git) is inside. Its history is removed with the folder.",
+  "analyzer.block_browser_profile": "This is a browser profile with passwords and bookmarks; TidyAI does not remove it.",
+  "analyzer.block_credentials": "Keys, passwords or a wallet are inside. TidyAI does not remove those.",
+  "analyzer.block_reparse_point": "A link to another location is inside. Open the folder in Explorer.",
+  "analyzer.block_too_many_entries": "The folder is too large to check. Remove it in parts.",
+  "analyzer.block_partly_deleted": "Some files could not be deleted: they are in use or need administrator rights. Close the program, try again and rescan."
 }
