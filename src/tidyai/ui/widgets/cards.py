@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
+from typing import Any, cast
 
-from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, Qt, QVariantAnimation
+from PySide6.QtGui import (
+    QColor,
+    QLinearGradient,
+    QMouseEvent,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
@@ -15,11 +23,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qfluentwidgets import FluentIcon, Theme
+from qfluentwidgets import FluentIcon, Theme, setCustomStyleSheet
 
 from tidyai.core.i18n import tr
 from tidyai.ui.theme import RADIUS_L, RISK_ICONS, SPACE_M, SPACE_S, color, is_dark
 from tidyai.ui.widgets.charts import MiniBar
+
+DANGER_LIGHT = "#C81E1E"
+DANGER_DARK = "#F87171"
 
 
 class Label(QLabel):
@@ -56,6 +67,21 @@ def translated(button: Any, key: str) -> Any:
     return button
 
 
+def mark_dangerous(button: Any) -> Any:
+    """Red outline for actions that cannot be undone; never the highlighted one."""
+    qss = (
+        "PushButton {{ color: {color}; border: 1px solid {edge}; }}"
+        "PushButton:disabled {{ color: rgba(128, 128, 128, 0.7); }}"
+    )
+    setCustomStyleSheet(
+        button,
+        qss.format(color=DANGER_LIGHT, edge="rgba(200, 30, 30, 0.45)"),
+        qss.format(color=DANGER_DARK, edge="rgba(248, 113, 113, 0.5)"),
+    )
+    button.setIcon(FluentIcon.CLOSE.colored(QColor(DANGER_LIGHT), QColor(DANGER_DARK)))
+    return button
+
+
 def retranslate_tree(root: QWidget) -> None:
     for widget in [*root.findChildren(QLabel), *root.findChildren(QAbstractButton)]:
         key = widget.property("i18n")
@@ -72,6 +98,32 @@ def clear_layout(layout: Any) -> None:
             widget.deleteLater()
         elif item.layout() is not None:
             clear_layout(item.layout())
+
+
+class _Click(QObject):
+    def __init__(self, parent: QWidget, callback: Callable[[], None]) -> None:
+        super().__init__(parent)
+        self._callback = callback
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and cast(QMouseEvent, event).button() == Qt.MouseButton.LeftButton
+            and cast(QWidget, watched)
+            .rect()
+            .contains(cast(QMouseEvent, event).position().toPoint())
+        ):
+            self._callback()
+            return True
+        return False
+
+
+def make_clickable(widget: QWidget, callback: Callable[[], None], tooltip_key: str = "") -> None:
+    """Let a plain widget act as a link: hand cursor and left click."""
+    widget.setCursor(Qt.CursorShape.PointingHandCursor)
+    if tooltip_key:
+        widget.setToolTip(tr(tooltip_key))
+    widget.installEventFilter(_Click(widget, callback))
 
 
 class Card(QFrame):

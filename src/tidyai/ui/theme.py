@@ -154,6 +154,7 @@ def build_stylesheet() -> str:
         border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 600;
     }}
     {risk}
+    QSplitter::handle {{ background: transparent; }}
     QScrollArea#pageScroll, QWidget#pageContent, QWidget#transparent {{
         background: transparent; border: none;
     }}

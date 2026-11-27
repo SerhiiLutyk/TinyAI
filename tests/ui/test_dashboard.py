@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
+from PySide6.QtCore import Qt
 from pytestqt.qtbot import QtBot
 
 from tidyai.core.container import Services
 from tidyai.ui.main_window import MainWindow
 from tidyai.ui.pages.dashboard import DashboardPage
 from tidyai.ui.theme import apply_theme
+from tidyai.ui.widgets.guide import main_advice
 
 
 @pytest.mark.ui
@@ -43,7 +47,7 @@ def test_dashboard_shows_last_scan(qtbot: QtBot, services: Services) -> None:
     window.show()
     page = window.dashboard_page
     qtbot.waitUntil(lambda: page._snapshot is not None, timeout=3000)
-    assert "3.0 GB" in page.free_value.text()
+    assert "3.0 ГБ" in page.free_value.text()
     assert "42" in page.last_scan_label.text()
 
 
@@ -91,3 +95,38 @@ def test_dashboard_handles_collector_failure(
     qtbot.waitUntil(lambda: page._loading is False, timeout=3000)
     assert page._snapshot is None
     assert page.scan_button.isEnabled()
+
+
+@pytest.mark.ui
+def test_main_advice_picks_the_most_urgent() -> None:
+    def disk(free: int, smart: str = "ok") -> SimpleNamespace:
+        return SimpleNamespace(label="C", total_bytes=100, free_bytes=free, smart=smart)
+
+    def pick(*disks: SimpleNamespace, junk: int | None = 0, startup: int = 0) -> str:
+        snapshot = SimpleNamespace(disks=list(disks))
+        return main_advice(snapshot, junk=junk, startup_count=startup).key  # type: ignore[arg-type]
+
+    assert pick(disk(5, "failing"), junk=None) == "failing"
+    assert pick(disk(5), junk=None) == "space"
+    assert pick(disk(60), junk=None) == "first"
+    assert pick(disk(60), junk=2 * 1024**3) == "junk"
+    assert pick(disk(60), startup=20) == "startup"
+    assert pick(disk(60)) == "fine"
+    assert main_advice(None, junk=None, startup_count=0).key == "first"
+
+
+@pytest.mark.ui
+def test_dashboard_first_steps_and_links(qtbot: QtBot, services: Services) -> None:
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.show()
+    page = window.dashboard_page
+    qtbot.waitUntil(lambda: page._snapshot is not None, timeout=3000)
+    assert page.welcome.isVisible()
+    page.welcome.dismiss_button.click()
+    assert services.config.ui.welcome_done and not page.welcome.isVisible()
+    assert not MainWindow(services).dashboard_page.welcome.isVisibleTo(window)
+    qtbot.mouseClick(page.tile_space, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(
+        lambda: window.stackedWidget.currentWidget() is window.analyzer_page, timeout=2000
+    )

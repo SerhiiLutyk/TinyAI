@@ -296,6 +296,58 @@ def _scan(
     )
 
 
+def list_small_files(folder: DiskNode, limit: int = 1000) -> list[DiskNode]:
+    """Turn a folder's "other files" into items of their own, largest first.
+
+    The scan keeps only the biggest files of a folder; this reads the folder again.
+    The folder's totals stay as they are.
+    """
+    known = {child.name for child in folder.children}
+    found: list[tuple[int, str, float]] = []
+    try:
+        with os.scandir(folder.path) as entries:
+            for entry in entries:
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    attributes = getattr(info, "st_file_attributes", 0)
+                    if attributes & (_REPARSE | _DIRECTORY) or entry.is_symlink():
+                        continue
+                except OSError:
+                    continue
+                if entry.name not in known:
+                    found.append((info.st_size, entry.name, info.st_mtime))
+    except OSError:
+        return []
+    found.sort(key=itemgetter(0), reverse=True)
+    added = [
+        DiskNode(name, False, size=size, files=1, modified=modified, parent=folder)
+        for size, name, modified in found[:limit]
+    ]
+    folder.children.extend(added)
+    folder.children.sort(key=lambda node: (-node.size, node.name.lower()))
+    if len(found) <= limit:
+        folder.other_size = folder.other_files = 0
+    else:
+        folder.other_size = max(0, folder.other_size - sum(node.size for node in added))
+        folder.other_files = max(0, folder.other_files - len(added))
+    return added
+
+
+def find_by_name(root: DiskNode, text: str, limit: int = 300) -> list[DiskNode]:
+    """Folders and listed files whose name contains ``text``, largest first."""
+    wanted = text.casefold()
+    found: list[DiskNode] = []
+    stack = [root]
+    while stack:
+        # A copy: items may be deleted while another thread is searching.
+        for node in list(stack.pop().children):
+            if wanted in node.name.casefold():
+                found.append(node)
+            if node.is_dir:
+                stack.append(node)
+    return heapq.nlargest(limit, found, key=lambda node: node.size)
+
+
 def remove_node(node: DiskNode) -> None:
     """Drop a deleted item from the tree and update every ancestor."""
     parent = node.parent

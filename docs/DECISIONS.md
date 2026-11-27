@@ -344,3 +344,12 @@ Measured on an SSD with 1.4 million files and a warm cache, three runs each: the
 old settings took 17.7-18.3 s and the new ones 17.1-17.7 s, with about a quarter
 less processor time.
 Reading the NTFS file table would be faster still but needs administrator rights.
+
+## D-049 — Plain choices first, dangerous actions last
+
+The highlighted button is always the one that can be taken back; permanent
+deletion is a red outline.  The assistant's "review" unticks items in categories
+the rules call safe.  AI settings start with three choices (none, this PC,
+internet); the rest is under "Advanced".  The dashboard names one next step and
+treats a drive as full only when under 15 % and under 50 GB are free.  Moving to
+the Recycle Bin is never reported as freed space.

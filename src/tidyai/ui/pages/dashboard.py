@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import cast
 
 from loguru import logger
@@ -32,9 +33,11 @@ from tidyai.ui.widgets.cards import (
     Label,
     StatTile,
     clear_layout,
+    make_clickable,
     translated,
 )
 from tidyai.ui.widgets.charts import HealthRing, MiniBar, SparklineChart
+from tidyai.ui.widgets.guide import AdviceCard, WelcomeCard, main_advice
 from tidyai.ui.widgets.page import Page
 from tidyai.ui.widgets.workers import Worker
 
@@ -129,6 +132,10 @@ class DisksCard(Card):
             bar.set_fraction(used, _usage_color(used, warn=0.8, bad=0.9))
 
 
+#: Where a part of the health score can be improved.
+COMPONENT_PAGES = {"disk": "analyzer", "ram": "memory", "startup": "optimizer", "junk": "cleaner"}
+
+
 class DashboardPage(Page):
     def __init__(self, services: Services, parent: QWidget | None = None) -> None:
         super().__init__("dashboard.title", "dashboard.subtitle", max_width=1560, parent=parent)
@@ -150,18 +157,27 @@ class DashboardPage(Page):
 
     # -- UI construction ------------------------------------------------
     def _build_ui(self) -> None:
+        self.welcome = WelcomeCard(self._welcome_done)
+        self.welcome.chosen.connect(self._navigate)
+        self.welcome.setVisible(not self.services.config.ui.welcome_done)
+        self.body.addWidget(self.welcome)
+        self.advice = AdviceCard()
+        self.advice.chosen.connect(self._navigate)
+        self.body.addWidget(self.advice)
         self.body.addWidget(self._build_hero())
 
         self._tiles_grid = QGridLayout()
         self._tiles_grid.setSpacing(SPACE_M)
         self.tile_startup = StatTile("dashboard.startup_items", FluentIcon.POWER_BUTTON)
-        self.tile_junk = StatTile("dashboard.junk_found", FluentIcon.BROOM)
+        self.tile_space = StatTile("dashboard.free_space", FluentIcon.PIE_SINGLE)
         self.tile_smart = StatTile("dashboard.smart", FluentIcon.HEART)
         self.tile_uptime = StatTile("dashboard.uptime", FluentIcon.STOP_WATCH)
-        self._tiles = (self.tile_startup, self.tile_junk, self.tile_smart, self.tile_uptime)
+        self._tiles = (self.tile_startup, self.tile_space, self.tile_smart, self.tile_uptime)
         self._tile_columns = 0
         self._relayout_tiles(4)
         self.body.addLayout(self._tiles_grid)
+        for tile, page in ((self.tile_startup, "optimizer"), (self.tile_space, "analyzer")):
+            make_clickable(tile, partial(self._navigate, page), "dashboard.open_hint")
 
         self.body.addWidget(Label("dashboard.hardware", "heading"))
 
@@ -243,7 +259,13 @@ class DashboardPage(Page):
             row.addWidget(label, 0)
             row.addWidget(bar, 1)
             row.addWidget(value, 0)
-            components.addLayout(row)
+            holder_row = QWidget()
+            holder_row.setObjectName("transparent")
+            row.setContentsMargins(0, 0, 0, 0)
+            holder_row.setLayout(row)
+            if page := COMPONENT_PAGES.get(key):
+                make_clickable(holder_row, partial(self._navigate, page), "dashboard.open_hint")
+            components.addWidget(holder_row)
             self._component_widgets[key] = (bar, value)
         components.addStretch(1)
         layout.addLayout(components, 1)
@@ -386,11 +408,7 @@ class DashboardPage(Page):
         remaining = max(0, self._last_scan.total_size_bytes - self._last_scan.freed_bytes)
         self.free_value.setText(format_bytes(remaining))
         stamp = human_datetime(self._last_scan.finished_at or self._last_scan.started_at)
-        summary = tr(
-            "dashboard.summary_free",
-            size=format_bytes(remaining),
-            count=self._last_scan.item_count,
-        )
+        summary = tr("dashboard.summary_free", count=self._last_scan.item_count)
         self.last_scan_label.setText(f"{summary}\n{stamp}")
 
     # -- rendering ------------------------------------------------------
@@ -464,7 +482,11 @@ class DashboardPage(Page):
             value.setText(f"{component.score}/{component.max_score}")
             value.setToolTip(component.detail)
         self.tile_startup.set_value(str(self._startup_count))
-        self.tile_junk.set_value(format_bytes(junk) if junk is not None else tr("common.na"))
+        free = self._snapshot.total_free_bytes
+        self.tile_space.set_value(format_bytes(free) if free else tr("common.na"))
+        self.advice.show_advice(
+            main_advice(self._snapshot, junk=junk, startup_count=self._startup_count)
+        )
         smart_states = {disk.smart for disk in self._snapshot.disks}
         if "failing" in smart_states:
             smart_text = tr("health.bad")
@@ -515,6 +537,10 @@ class DashboardPage(Page):
         if self._snapshot is not None:
             self._populate_static(self._snapshot)
             self._recompute_health()
+
+    def _welcome_done(self) -> None:
+        self.services.config.ui.welcome_done = True
+        self.services.save()
 
     def _navigate(self, page: str) -> None:
         self.services.bus.publish(TOPIC_NAVIGATE, page)

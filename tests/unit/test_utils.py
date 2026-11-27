@@ -14,12 +14,12 @@ from tidyai.core.logging import reset_logging, setup_logging
 
 
 def test_format_bytes_scales_units() -> None:
-    assert utils.format_bytes(0) == "0 B"
-    assert utils.format_bytes(512) == "512 B"
-    assert utils.format_bytes(1536) == "1.5 KB"
-    assert utils.format_bytes(5 * 1024**3) == "5.0 GB"
-    assert utils.format_bytes(1024**5) == "1.0 PB"
-    assert utils.format_bytes(-10) == "0 B"
+    assert utils.format_bytes(0) == "0 Б"
+    assert utils.format_bytes(512) == "512 Б"
+    assert utils.format_bytes(1536) == "1.5 КБ"
+    assert utils.format_bytes(5 * 1024**3) == "5.0 ГБ"
+    assert utils.format_bytes(1024**5) == "1.0 ПБ"
+    assert utils.format_bytes(-10) == "0 Б"
 
 
 def test_format_count_uses_spaces() -> None:

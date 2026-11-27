@@ -188,7 +188,7 @@ def test_settings_card_on_a_pc_without_graphics(
     window.show_page("settings")
     settings = window.settings_page
     card = settings.local_card
-    settings.provider_combo.setCurrentIndex(1)
+    settings.select_mode("local")
     assert services.config.llm.provider == "ollama"
     assert not settings.key_edit.isEnabled()
     qtbot.waitUntil(lambda: card._status is not None and not card._busy, timeout=3000)

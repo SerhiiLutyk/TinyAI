@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -14,15 +16,19 @@ _UNITS = ("B", "KB", "MB", "GB", "TB", "PB")
 
 
 def format_bytes(size: int | float, *, decimals: int = 1) -> str:
-    """Format a byte count as a compact human readable string."""
+    """Format a byte count as a compact string in the interface language."""
+    from tidyai.core.i18n import tr  # noqa: PLC0415 - i18n imports this module
+
+    names = tr("units.bytes").split(",")
+    units = names if len(names) == len(_UNITS) else list(_UNITS)
     value = float(max(0.0, size))
-    for unit in _UNITS:
-        if value < 1024.0 or unit == _UNITS[-1]:
-            if unit == "B":
+    for unit in units:
+        if value < 1024.0 or unit == units[-1]:
+            if unit == units[0]:
                 return f"{int(value)} {unit}"
             return f"{value:.{decimals}f} {unit}"
         value /= 1024.0
-    return f"{value:.{decimals}f} PB"  # pragma: no cover - unreachable
+    return f"{value:.{decimals}f} {units[-1]}"  # pragma: no cover - unreachable
 
 
 def format_count(value: int) -> str:
@@ -70,7 +76,7 @@ def human_datetime(value: str) -> str:
     if parsed is None:
         return value
     local = parsed.astimezone()
-    return local.strftime("%Y-%m-%d %H:%M")
+    return local.strftime("%d.%m.%Y %H:%M")
 
 
 def clamp(value: float, minimum: float, maximum: float) -> float:
@@ -94,6 +100,26 @@ def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
                 break
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def system_free_space() -> str:
+    """Free space on the Windows drive, formatted; a dash if unknown."""
+    drive = os.environ.get("SYSTEMDRIVE", "C:") + os.sep
+    try:
+        return format_bytes(shutil.disk_usage(drive).free)
+    except OSError:  # pragma: no cover - the system drive is always there
+        return "—"
+
+
+def open_recycle_bin() -> bool:
+    """Show the Windows Recycle Bin; never raises."""
+    if not is_windows():  # pragma: no cover - Windows only
+        return False
+    try:
+        subprocess.Popen(["explorer", "shell:RecycleBinFolder"])
+    except OSError:  # pragma: no cover - Explorer is always there
+        return False
+    return True
 
 
 def open_in_explorer(path: Path | str) -> bool:

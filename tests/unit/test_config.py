@@ -90,9 +90,9 @@ def test_redact_hides_keys() -> None:
 
 
 def test_formatters() -> None:
-    assert format_bytes(0) == "0 B"
-    assert format_bytes(1536) == "1.5 KB"
-    assert format_bytes(5 * 1024**3) == "5.0 GB"
+    assert format_bytes(0) == "0 Б"
+    assert format_bytes(1536) == "1.5 КБ"
+    assert format_bytes(5 * 1024**3) == "5.0 ГБ"
     assert format_duration(5) == "5 s"
     assert format_duration(65) == "1 min 5 s"
     assert format_duration(3660) == "1 h 1 min"

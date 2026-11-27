@@ -65,11 +65,15 @@ class MainWindow(FluentWindow):
         self.about_page = AboutPage(services)
 
         self.addSubInterface(self.dashboard_page, FluentIcon.HOME, tr("nav.dashboard"))
+        self._menu_headers: dict[str, object] = {}
+        self._menu_group("space")
         self.addSubInterface(self.cleaner_page, FluentIcon.BROOM, tr("nav.cleaner"))
         self.addSubInterface(self.analyzer_page, FluentIcon.PIE_SINGLE, tr("nav.analyzer"))
+        self.addSubInterface(self.apps_page, FluentIcon.APPLICATION, tr("nav.apps"))
+        self._menu_group("speed")
         self.addSubInterface(self.optimizer_page, FluentIcon.SPEED_HIGH, tr("nav.optimizer"))
         self.addSubInterface(self.memory_page, FluentIcon.TILES, tr("nav.memory"))
-        self.addSubInterface(self.apps_page, FluentIcon.APPLICATION, tr("nav.apps"))
+        self._menu_group("more")
         self.addSubInterface(self.assistant_page, FluentIcon.ROBOT, tr("nav.assistant"))
         self.addSubInterface(self.history_page, FluentIcon.HISTORY, tr("nav.history"))
         self.addSubInterface(self.settings_page, FluentIcon.SETTING, tr("nav.settings"))
@@ -285,7 +289,13 @@ class MainWindow(FluentWindow):
             getattr(page, "_busy", False) for page in self._pages.values()
         )
 
+    def _menu_group(self, name: str) -> None:
+        header = self.navigationInterface.addItemHeader(tr(f"nav.group_{name}"))
+        self._menu_headers[name] = header
+
     def retranslate(self) -> None:
+        for name, header in self._menu_headers.items():
+            header.setText(tr(f"nav.group_{name}"))  # type: ignore[attr-defined]
         if self.tray is not None:
             self.tray.retranslate()
         for name, page in self._pages.items():

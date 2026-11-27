@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import threading
 from collections.abc import Callable
@@ -43,12 +44,19 @@ from qfluentwidgets import (
     TransparentToolButton,
     TreeWidget,
 )
+from shiboken6 import isValid
 
 from tidyai.ai.models import Advice
 from tidyai.ai.plan import FileAnswer, build_explain_prompt
 from tidyai.analyzer import AnalyzerService, DeleteCheck, DiskNode, DiskScan
 from tidyai.analyzer.insight import Finding, investigate
-from tidyai.analyzer.scan import AnalyzeProgress, remove_node, scan_tree
+from tidyai.analyzer.scan import (
+    AnalyzeProgress,
+    find_by_name,
+    list_small_files,
+    remove_node,
+    scan_tree,
+)
 from tidyai.core.container import Services
 from tidyai.core.i18n import tr
 from tidyai.core.utils import format_bytes, format_count, open_in_explorer, shorten_path
@@ -60,6 +68,7 @@ from tidyai.ui.widgets.cards import (
     Label,
     RiskBadge,
     clear_layout,
+    mark_dangerous,
     translated,
 )
 from tidyai.ui.widgets.charts import MiniBar
@@ -82,19 +91,39 @@ from tidyai.ui.widgets.treemap import (
 from tidyai.ui.widgets.workers import ProgressWorker, Worker
 
 TABS = ("folder", "largest", "types", "insight")
+#: Search results have a list of their own but no tab.
+TABLES = (*TABS, "search")
+#: Letters needed before a search starts.
+SEARCH_FROM = 2
 QUICK = ("analyzer.q_what", "analyzer.q_delete", "analyzer.q_free")
 LIST_LIMIT = 300
 #: Names listed in the confirmation and the inspector before "and N more".
 NAMES_SHOWN = 8
 #: Tables whose rows have a check box.
-MARKABLE = ("folder", "largest", "insight")
+MARKABLE = ("folder", "largest", "insight", "search")
 #: Page width from which the inspector gets more room.
 WIDE_PAGE = 1380
 MIN_PAGE = 640
+#: Below this height the extras make room for the list and the map.
+SHORT_PAGE = 720
 #: Columns of the folder tree.  The last two hide when the list gets narrow.
 FILES_COLUMN, DATE_COLUMN = 3, 4
 NARROW_LIST = 760
 _PLACEHOLDER_ROLE = Qt.ItemDataRole.UserRole + 7
+#: The folder whose small files a row stands for.
+_SMALL_ROLE = Qt.ItemDataRole.UserRole + 8
+
+
+def quick_places() -> list[tuple[str, str]]:
+    """``(text key, path)`` of the places people usually want to look at."""
+    home = Path.home()
+    drive = os.environ.get("SYSTEMDRIVE", "C:") + os.sep
+    places = (
+        ("analyzer.place_downloads", home / "Downloads"),
+        ("analyzer.place_desktop", home / "Desktop"),
+        ("analyzer.place_system", Path(drive)),
+    )
+    return [(key, str(path)) for key, path in places if path.is_dir()]
 
 
 def default_targets() -> list[str]:
@@ -127,6 +156,7 @@ class AnalyzerPage(Page):
         self._asking = False
         self._analysing = False
         self._tall_list = False
+        self._short = False
         self._cancel = threading.Event()
         self._histories: dict[str, list[tuple[str, str]]] = {}
         self._build_ui()
@@ -179,6 +209,20 @@ class AnalyzerPage(Page):
         capacity.addWidget(self.capacity_bar)
         toolbar.addLayout(capacity, 1)
         card.content.addLayout(toolbar)
+        self.places_row = QWidget()
+        self.places_row.setObjectName("transparent")
+        places = QHBoxLayout(self.places_row)
+        places.setContentsMargins(0, 0, 0, 0)
+        places.setSpacing(SPACE_S)
+        places.addWidget(Label("analyzer.places", "caption"))
+        self.place_buttons: list[PushButton] = []
+        for key, path in quick_places():
+            button = translated(PushButton(FluentIcon.FOLDER, ""), key)
+            button.clicked.connect(lambda _=False, value=path: self.scan_place(value))
+            places.addWidget(button)
+            self.place_buttons.append(button)
+        places.addStretch(1)
+        card.content.addWidget(self.places_row)
         self.status_label = Label(role="caption", text=tr("analyzer.start_hint"), wrap=True)
         card.content.addWidget(self.status_label)
         self.progress = IndeterminateProgressBar(start=False)
@@ -259,7 +303,8 @@ class AnalyzerPage(Page):
         self.treemap.customContextMenuRequested.connect(self._show_map_menu)
         self._delete_shortcut(self.treemap)
         map_card.content.addWidget(self.treemap, 1)
-        map_card.content.addWidget(Label("analyzer.map_hint", "caption", wrap=True))
+        self.map_hint = Label("analyzer.map_hint", "caption", wrap=True)
+        map_card.content.addWidget(self.map_hint)
 
         list_card = Card(padding=12)
         self.tabs = SegmentedWidget()
@@ -273,11 +318,22 @@ class AnalyzerPage(Page):
         tab_row = QHBoxLayout()
         tab_row.addWidget(self.tabs)
         tab_row.addStretch(1)
+        self.search = LineEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(110)
+        self.search.setMaximumWidth(260)
+        self.search.setPlaceholderText(tr("analyzer.search"))
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(300)
+        self._search_timer.timeout.connect(self.run_search)
+        self.search.textChanged.connect(lambda _: self._search_timer.start())
+        tab_row.addWidget(self.search, 1)
         list_card.content.addLayout(tab_row)
         self.stack = QStackedWidget()
         self.stack.setMinimumHeight(90)
         self.tables: dict[str, TreeWidget] = {}
-        for name in TABS:
+        for name in TABLES:
             table = TreeWidget()
             folders = name == "folder"
             table.setRootIsDecorated(folders)
@@ -330,6 +386,7 @@ class AnalyzerPage(Page):
         list_card.content.addWidget(self._build_mark_bar())
         self.browser.addWidget(list_card)
         self.browser.addWidget(map_card)
+        self.map_card = map_card
         self.browser.setStretchFactor(0, 1)
         self.browser.setStretchFactor(1, 1)
         self.browser.setSizes([450, 450])
@@ -351,11 +408,13 @@ class AnalyzerPage(Page):
         self.unmark_button = translated(TransparentPushButton(""), "analyzer.unmark")
         self.unmark_button.clicked.connect(self.clear_marks)
         summary.addWidget(self.unmark_button)
-        self.mark_recycle_button = translated(PushButton(FluentIcon.DELETE, ""), "analyzer.recycle")
+        self.mark_recycle_button = translated(
+            PrimaryPushButton(FluentIcon.DELETE, ""), "analyzer.recycle"
+        )
         self.mark_recycle_button.clicked.connect(self.recycle_marked)
         row.addWidget(self.mark_recycle_button)
-        self.mark_forever_button = translated(
-            PrimaryPushButton(FluentIcon.CLOSE, ""), "analyzer.delete_forever"
+        self.mark_forever_button = mark_dangerous(
+            translated(PushButton(""), "analyzer.delete_forever")
         )
         self.mark_forever_button.clicked.connect(self.delete_marked_forever)
         row.addWidget(self.mark_forever_button)
@@ -377,7 +436,16 @@ class AnalyzerPage(Page):
         super().resizeEvent(event)  # type: ignore[arg-type]
         wide = self.width() >= WIDE_PAGE
         self.inspector.setFixedWidth(370 if wide else 310)
+        self._short = self.height() < SHORT_PAGE
+        self.places_row.setVisible(not self._short)
+        self.map_hint.setVisible(not self._short)
+        self.treemap.setMinimumHeight(60 if self._short else 120)
+        self._fit_map()
         self._fit_columns()
+
+    def _fit_map(self) -> None:
+        """In a short window the bar of ticked items takes the place of the map."""
+        self.map_card.setVisible(not (self._short and self.marked))
 
     def _fit_columns(self) -> None:
         narrow = self.width() - self.inspector.width() < NARROW_LIST
@@ -415,7 +483,7 @@ class AnalyzerPage(Page):
         titles.addWidget(self.name_label)
         titles.addWidget(self.size_label)
         head.addLayout(titles, 1)
-        body.addLayout(head)
+        card.content.addLayout(head)
         self.meta_label = Label(role="caption", wrap=True)
         self.meta_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         body.addWidget(self.meta_label)
@@ -438,19 +506,19 @@ class AnalyzerPage(Page):
             PushButton(FluentIcon.FOLDER, ""), "common.open_in_explorer"
         )
         self.explorer_button.clicked.connect(self.open_current)
-        self.delete_button = translated(PushButton(FluentIcon.DELETE, ""), "analyzer.recycle")
-        self.delete_button.clicked.connect(self.recycle_current)
-        buttons.addWidget(self.explorer_button)
-        buttons.addWidget(self.delete_button)
-        body.addLayout(buttons)
-        self.forever_button = translated(
-            PrimaryPushButton(FluentIcon.CLOSE, ""), "analyzer.delete_forever"
+        body.addWidget(self.explorer_button)
+        self.delete_button = translated(
+            PrimaryPushButton(FluentIcon.DELETE, ""), "analyzer.recycle"
         )
+        self.delete_button.clicked.connect(self.recycle_current)
+        self.forever_button = mark_dangerous(translated(PushButton(""), "analyzer.delete_forever"))
         self.forever_button.setToolTip(tr("analyzer.delete_forever_hint"))
         self.forever_button.clicked.connect(self.delete_current_forever)
-        body.addWidget(self.forever_button)
         self.blocked_label = Label(role="caption", wrap=True)
-        body.addWidget(self.blocked_label)
+        buttons.addWidget(self.delete_button)
+        buttons.addWidget(self.forever_button)
+        buttons.addWidget(self.blocked_label)
+        card.content.addLayout(buttons)
 
         self._chat = QVBoxLayout()
         self._chat.setSpacing(SPACE_S)
@@ -531,6 +599,7 @@ class AnalyzerPage(Page):
             return
         self._cancel = threading.Event()
         self._set_busy(True)
+        self.search.clear()
         self.status_label.setText(tr("analyzer.scanning", path=path))
         cancel = self._cancel
 
@@ -542,6 +611,45 @@ class AnalyzerPage(Page):
         worker.signals.finished.connect(self._on_scanned)
         worker.signals.failed.connect(self._on_failed)
         QThreadPool.globalInstance().start(worker)
+
+    def scan_place(self, path: str) -> None:
+        if not self._busy:
+            self.set_target(path)
+            self.start_scan()
+
+    # -- search ---------------------------------------------------------------
+    def run_search(self) -> None:
+        self._search_timer.stop()
+        text, scan = self.search.text().strip(), self.scan
+        if scan is None or len(text) < SEARCH_FROM:
+            if self.tab == "search":
+                self.show_tab("folder")
+            return
+
+        def find() -> object:
+            return scan, text, find_by_name(scan.root, text)
+
+        worker = Worker(find)
+        worker.signals.finished.connect(self._on_search)
+        worker.signals.failed.connect(self._on_failed)
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_search(self, payload: object) -> None:
+        scan, text, found = cast(tuple[DiskScan, str, list[DiskNode]], payload)
+        # Typing went on or a new scan started: this answer is out of date.
+        if scan is not self.scan or text != self.search.text().strip():
+            return
+        table = self.tables["search"]
+        table.clear()
+        total = max(1, scan.root.size)
+        for node in found:
+            if not self._attached(node):
+                continue
+            fill = type_color(node.extension) if not node.is_dir else OTHER_COLOR
+            table.addTopLevelItem(self._row(node, node.size / total, fill))
+        if not table.topLevelItemCount():
+            table.addTopLevelItem(QTreeWidgetItem([tr("analyzer.search_none"), "", ""]))
+        self.show_tab("search")
 
     def _cancel_scan(self) -> None:
         self._cancel.set()
@@ -620,7 +728,8 @@ class AnalyzerPage(Page):
 
     def show_tab(self, name: str) -> None:
         self.tab = name
-        self.tabs.setCurrentItem(name)
+        if name != "search":
+            self.tabs.setCurrentItem(name)
         # The analysis is read, not looked up on the map: give it the room.
         if (name == "insight") != self._tall_list:
             self._tall_list = name == "insight"
@@ -667,9 +776,51 @@ class AnalyzerPage(Page):
             row.setData(2, FRACTION_ROLE, folder.other_size / max(1, folder.size))
             row.setData(2, COLOR_ROLE, OTHER_COLOR)
             row.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            # Opening the row lists the files one by one.
+            row.setData(0, _SMALL_ROLE, folder)
+            placeholder = QTreeWidgetItem([""])
+            placeholder.setData(0, _PLACEHOLDER_ROLE, True)
+            row.addChild(placeholder)
             parent.addChild(row)
 
+    def _show_small_files(self, row: QTreeWidgetItem) -> None:
+        """Replace the "small files" row with the files themselves."""
+        table = self.tables["folder"]
+        # A new scan may have destroyed the row while the call was waiting.
+        if not isValid(row) or row.treeWidget() is not table:
+            return
+        folder = row.data(0, _SMALL_ROLE)
+        parent = row.parent() or table.invisibleRootItem()
+        added = list_small_files(folder)
+        if not added:
+            row.setExpanded(False)
+            return
+        parent.removeChild(row)
+        # Rebuild this level so that the new files sit in order of size.
+        opened = {
+            id(child.data(0, Qt.ItemDataRole.UserRole))
+            for child in (parent.child(i) for i in range(parent.childCount()))
+            if child.isExpanded()
+        }
+        position = table.verticalScrollBar().value()
+        table.blockSignals(True)
+        parent.takeChildren()
+        table.blockSignals(False)
+        self._add_rows(parent, folder)
+        for index in range(parent.childCount()):
+            child = parent.child(index)
+            if id(child.data(0, Qt.ItemDataRole.UserRole)) in opened:
+                self._populate(child)
+                child.setExpanded(True)
+        table.verticalScrollBar().setValue(position)
+        if folder is self.folder:
+            self.treemap.set_folder(folder)
+
     def _populate(self, row: QTreeWidgetItem) -> None:
+        if row.data(0, _SMALL_ROLE) is not None:
+            # The row removes itself, which is unsafe inside its own signal.
+            QTimer.singleShot(0, self, lambda: self._show_small_files(row))
+            return
         if row.childCount() == 1 and row.child(0).data(0, _PLACEHOLDER_ROLE):
             node = row.data(0, Qt.ItemDataRole.UserRole)
             row.takeChild(0)
@@ -886,6 +1037,7 @@ class AnalyzerPage(Page):
             table.viewport().update()
         targets = self._outermost(list(self.marked.values()))
         self.mark_bar.setVisible(bool(self.marked))
+        self._fit_map()
         self.mark_label.setText(
             tr(
                 "analyzer.marked",
@@ -1120,7 +1272,7 @@ class AnalyzerPage(Page):
         }
         for node in removed:
             remove_node(node)
-        for name in ("folder", "largest"):
+        for name in ("folder", "largest", "search"):
             table = self.tables[name]
             table.blockSignals(True)
             for row in reversed(self._rows(table)):
@@ -1355,6 +1507,7 @@ class AnalyzerPage(Page):
         self.insight.retell()
         self.insight.set_waiting(self._analysing)
         self.input.setPlaceholderText(tr("analyzer.ask_placeholder"))
+        self.search.setPlaceholderText(tr("analyzer.search"))
         self._summary()
         self._show_capacity()
         self.up_button.setToolTip(tr("analyzer.up"))

@@ -27,7 +27,7 @@ from tidyai.actions import OptimizerService
 from tidyai.core import paths
 from tidyai.core.container import Services
 from tidyai.core.i18n import tr
-from tidyai.core.utils import format_bytes, human_datetime
+from tidyai.core.utils import format_bytes, human_datetime, open_recycle_bin
 from tidyai.reports import build_report, write_markdown, write_pdf
 from tidyai.safety import UndoResult
 from tidyai.ui.theme import SPACE_M
@@ -107,6 +107,9 @@ class HistoryPage(Page):
         self.undo_button = translated(PushButton(FluentIcon.RETURN, ""), "history.undo")
         self.undo_button.setEnabled(False)
         self.undo_button.clicked.connect(self.undo_selected)
+        self.bin_button = translated(PushButton(FluentIcon.DELETE, ""), "history.open_bin")
+        self.bin_button.clicked.connect(open_recycle_bin)
+        bar.addWidget(self.bin_button)
         bar.addWidget(self.undo_button)
         card.content.addLayout(bar)
 
@@ -150,6 +153,9 @@ class HistoryPage(Page):
         actions = db.list_actions(limit=300)
         for action in actions:
             status_key = f"history.{action.status}"
+            if action.kind == "cleanup" and action.status == "applied":
+                forever = action.payload.get("permanent")
+                status_key = "history.gone" if forever else "history.in_bin"
             row = QTreeWidgetItem(
                 [
                     human_datetime(action.ts),
@@ -200,6 +206,7 @@ class HistoryPage(Page):
         table = self.tables[name]
         self.stack.setCurrentWidget(table if table.topLevelItemCount() else self.empty)
         self.undo_button.setVisible(name == "changes")
+        self.bin_button.setVisible(name == "changes")
         self._update_undo()
 
     def _selected_action(self) -> int | None:

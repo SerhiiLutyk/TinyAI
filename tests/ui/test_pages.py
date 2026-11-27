@@ -20,7 +20,7 @@ from tidyai.ai.plan import build_chat_prompt
 from tidyai.core.config import LLMConfig, PrivacyConfig
 from tidyai.core.container import Services
 from tidyai.core.i18n import configure, tr
-from tidyai.safety import RestorePointResult
+from tidyai.safety import RestorePointResult, RiskLevel
 from tidyai.ui.main_window import MainWindow
 from tidyai.ui.pages.dashboard import uptime_text
 from tidyai.ui.shortcuts import restore_geometry, run_on_current
@@ -345,3 +345,145 @@ def test_disk_check_boxes_delete_several_and_stay_in_the_folder(
     qtbot.waitUntil(lambda: not inner.exists() and not page._busy, timeout=5000)
     qtbot.waitUntil(lambda: not page.marked, timeout=5000)
     assert page.tab == "largest" and page.folder is not None and page.folder.name == "outer"
+
+
+def test_assistant_doubts_are_left_unticked(qtbot: QtBot, services: Services) -> None:
+    page = MainWindow(services).cleaner_page
+    qtbot.addWidget(page.window())
+
+    def item(item_id: str, category: str) -> SimpleNamespace:
+        return SimpleNamespace(id=item_id, category_id=category)
+
+    items = (item("a", "temp"), item("b", "temp"), item("c", "large"), item("d", "large"))
+    page._groups = {
+        "temp": SimpleNamespace(risk=RiskLevel.SAFE),
+        "large": SimpleNamespace(risk=RiskLevel.REVIEW),
+    }
+    page._result = SimpleNamespace(items_for=lambda _keys: items)
+    verdicts = {
+        "a": SimpleNamespace(final_risk=RiskLevel.SAFE),
+        "b": SimpleNamespace(final_risk=RiskLevel.REVIEW),
+        "c": SimpleNamespace(final_risk=RiskLevel.REVIEW),
+        "d": SimpleNamespace(final_risk=RiskLevel.KEEP),
+    }
+    page._advice = SimpleNamespace(verdicts=verdicts)
+    # "Review" is only a doubt inside a category that was meant to be safe.
+    assert page._cautious() == {"b", "d"}
+    page._result = page._advice = None
+    assert page._cautious() == set()
+
+
+def test_ai_settings_offer_three_choices(qtbot: QtBot, services: Services) -> None:
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_page("settings")
+    page = window.settings_page
+    page.select_mode("off")
+    assert services.config.llm.provider == "mock"
+    assert not page.cloud_row.isVisible() and not page.key_row.isVisible()
+    assert not page.advanced.isVisible()
+    page.select_mode("cloud")
+    assert services.config.llm.provider == "groq"
+    assert not services.config.llm.offline_mode
+    assert page.cloud_row.isVisible() and page.key_row.isVisible()
+    page.cloud_combo.setCurrentIndex(1)
+    assert services.config.llm.provider == "gemini"
+    page.select_mode("cloud")  # the chosen service stays
+    assert services.config.llm.provider == "gemini"
+    page.toggle_advanced()
+    assert page.advanced.isVisible() and page.model_row.isVisible()
+    page.select_mode("local")
+    assert services.config.llm.provider == "ollama" and not page.key_row.isVisible()
+
+
+def test_disk_search_and_small_files(qtbot: QtBot, services: Services, tmp_path: Path) -> None:
+    many = tmp_path / "data" / "many"
+    many.mkdir(parents=True)
+    for index in range(45):
+        (many / f"file{index:02}.bin").write_bytes(b"x" * (500 - index))
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    window.resize(1500, 1000)
+    window.show()
+    window.show_page("analyzer")
+    page = window.analyzer_page
+    page.set_target(str(tmp_path / "data"))
+    page.start_scan()
+    qtbot.waitUntil(lambda: page.scan is not None and not page._busy, timeout=5000)
+    folder = page.scan.root.children[0]
+    assert folder.other_files == 5 and len(folder.children) == 40
+    size = folder.size
+
+    def search(text: str) -> list[str]:
+        page.search.setText(text)
+        page.run_search()
+        table = page.tables["search"]
+        return [table.topLevelItem(i).text(0) for i in range(table.topLevelItemCount())]
+
+    search("file44")
+    qtbot.waitUntil(lambda: page.tab == "search", timeout=3000)
+    # Not listed yet, so not found.
+    assert page.tables["search"].topLevelItem(0).data(0, Qt.ItemDataRole.UserRole) is None
+    search("")
+    assert page.tab == "folder"
+
+    page.open_folder(folder)
+    table = page.tables["folder"]
+    small = table.topLevelItem(table.topLevelItemCount() - 1)
+    small.setExpanded(True)
+    qtbot.waitUntil(lambda: folder.other_files == 0, timeout=3000)
+    assert len(folder.children) == 45 and folder.size == size
+    assert table.topLevelItemCount() == 45
+
+    search("FILE44")
+    qtbot.waitUntil(lambda: page.tab == "search", timeout=3000)
+    qtbot.waitUntil(lambda: page.tables["search"].topLevelItemCount() == 1, timeout=3000)
+    row = page.tables["search"].topLevelItem(0)
+    row.setCheckState(0, Qt.CheckState.Checked)
+    assert [node.name for node in page.marked.values()] == ["file44.bin"]
+
+
+def test_cleaner_lists_one_category_and_picks_one_file(qtbot: QtBot, services: Services) -> None:
+    window = MainWindow(services)
+    qtbot.addWidget(window)
+    page = window.cleaner_page
+    items = tuple(
+        SimpleNamespace(
+            id=name, category_id="large", size_bytes=10, file_count=1, path=Path("C:/x") / name
+        )
+        for name in ("a", "b")
+    )
+    page._groups = {"large": SimpleNamespace(risk=RiskLevel.REVIEW, items=items, has_items=True)}
+    page._result = SimpleNamespace(
+        items_for=lambda keys: items if "large" in keys else (),
+        total_bytes=20,
+        category_count=1,
+    )
+    page.cards.setdefault("large", next(iter(page.cards.values())))
+    page.show_category("large")
+    assert page.preview.topLevelItemCount() == 2
+    assert not page._selected_items()
+    page.preview.topLevelItem(1).setCheckState(0, Qt.CheckState.Checked)
+    assert [item.id for item in page._selected_items()] == ["b"]
+    page.show_category(None)
+    assert not page.all_button.isVisibleTo(page)
+
+
+def test_optimizer_select_all_counts(qtbot: QtBot, wired: Services) -> None:
+    window = MainWindow(wired)
+    qtbot.addWidget(window)
+    window.show()
+    window.show_page("optimizer")
+    page = window.optimizer_page
+    qtbot.waitUntil(lambda: page._state is not None and not page._busy, timeout=5000)
+    page.analyze()
+    qtbot.waitUntil(lambda: page._result is not None and not page._busy, timeout=5000)
+    boxes = page._boxes()
+    assert boxes
+    page.toggle_all()
+    assert all(box.isChecked() for box in boxes)
+    assert f"({len(boxes)})" in page.apply_button.text()
+    page.toggle_all()
+    assert not any(box.isChecked() for box in boxes)
+    assert "(" not in page.apply_button.text()

@@ -507,7 +507,7 @@ def rule_answer(payload: Mapping[str, Any]) -> dict[str, str]:
         lines.append(
             _text(
                 language,
-                "Папки з назвами Cache або Temp зазвичай створюються програмами повторно. "
+                "Теки з назвами Cache або Temp зазвичай створюються програмами повторно. "
                 "Документи, фото та проєкти TidyAI не пропонує видаляти.",
                 "Folders named Cache or Temp are normally recreated by their applications. "
                 "TidyAI never proposes deleting documents, photos or projects.",

@@ -307,7 +307,7 @@ def test_memory_page(qtbot: QtBot, services: Services, monkeypatch: pytest.Monke
 
     page.clean_now()
     qtbot.waitUntil(lambda: not window.memory_monitor.busy, timeout=3000)
-    assert "10.0 GB" in page.result_label.text()
+    assert "10.0 ГБ" in page.result_label.text()
     page.physical.gauge.grab()
     assert page.page_file.gauge.percent == 10
     assert page.cache.gauge.percent == 25
@@ -334,7 +334,7 @@ def test_memory_page(qtbot: QtBot, services: Services, monkeypatch: pytest.Monke
         window.resize(width, 900)
         qtbot.wait(20)
         page.chart.grab()
-    assert page.freed_tile.value_label.text() == "10.0 GB"
+    assert page.freed_tile.value_label.text() == "10.0 ГБ"
 
     assert "системний" in page.auto_warning.text()
     page.autostart_switch.setChecked(True)

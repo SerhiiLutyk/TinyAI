@@ -576,7 +576,7 @@ def test_disk_page_layout_follows_width_and_breadcrumbs(
     page.crumbs.chosen.emit(downloads)
     qtbot.waitUntil(lambda: page.folder is downloads, timeout=2000)
     page.select(node(page.scan, "Downloads", "archive.zip"))
-    assert page.size_label.text() == "2.9 KB"
+    assert page.size_label.text() == "2.9 КБ"
     for name in ("folder", "largest", "types"):
         page.show_tab(name)
         page.tables[name].grab()

@@ -7,12 +7,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from PySide6.QtCore import Qt, QThreadPool, Signal
+from PySide6.QtCore import Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
+    QScrollArea,
     QStackedWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -25,6 +26,7 @@ from qfluentwidgets import (
     PrimaryPushButton,
     ProgressBar,
     PushButton,
+    TransparentPushButton,
     TreeWidget,
 )
 
@@ -44,7 +46,14 @@ from tidyai.core.container import Services
 from tidyai.core.events import CleanProgress, ScanProgress
 from tidyai.core.i18n import tr
 from tidyai.core.recyclebin import BIN_DISABLED, TOO_BIG, recycle_block_reason
-from tidyai.core.utils import format_bytes, format_count, open_in_explorer, shorten_path
+from tidyai.core.utils import (
+    format_bytes,
+    format_count,
+    open_in_explorer,
+    open_recycle_bin,
+    shorten_path,
+    system_free_space,
+)
 from tidyai.safety import RiskLevel
 from tidyai.ui.theme import NEUTRAL, RISK_COLORS, RISK_ICONS, SPACE_M, SPACE_S
 from tidyai.ui.widgets.admin import AdminButton
@@ -88,6 +97,8 @@ class CategoryCard(Card):
     """One selectable scan category with size, count and risk badge."""
 
     toggled = Signal(str, bool)
+    #: The user wants to see the files of this category.
+    show_files = Signal(str)
 
     def __init__(self, category: CleanCategory, parent: QWidget | None = None) -> None:
         super().__init__(parent, padding=14, hoverable=True)
@@ -127,6 +138,12 @@ class CategoryCard(Card):
             self.risk_badge.setToolTip(tr("cleaner.admin_note"))
             meta_row.addWidget(Pill("UAC"))
         meta_row.addStretch(1)
+        self.files_button = translated(
+            TransparentPushButton(FluentIcon.VIEW, ""), "cleaner.show_files"
+        )
+        self.files_button.setVisible(False)
+        self.files_button.clicked.connect(lambda: self.show_files.emit(self.category.id))
+        meta_row.addWidget(self.files_button)
         self.count_label = Label(role="caption")
         meta_row.addWidget(self.count_label)
         texts.addLayout(meta_row)
@@ -139,6 +156,7 @@ class CategoryCard(Card):
 
     def set_group(self, group: CleanGroup | None) -> None:
         self._group = group
+        self.files_button.setVisible(bool(group and group.has_items))
         if group is None:
             self.size_label.setText("—")
             self.count_label.setText("")
@@ -183,6 +201,8 @@ class CleanerPage(Page):
         self._selection: set[str] = set()
         self._excluded: set[str] = set()
         self._advice: Advice | None = None
+        #: When set, the list below shows this category only.
+        self._only: str | None = None
         self._advising = False
         self._busy = False
         self._last_permanent = False
@@ -264,7 +284,8 @@ class CleanerPage(Page):
         self._cards_layout = QGridLayout()
         self._cards_layout.setSpacing(12)
         self.body.addLayout(self._cards_layout)
-        self.body.addWidget(self._build_review_card(), 1)
+        self.review_card = self._build_review_card()
+        self.body.addWidget(self.review_card, 1)
 
     def _relayout_cards(self) -> None:
         columns = 3 if self.width() >= 1180 else 2
@@ -331,6 +352,10 @@ class CleanerPage(Page):
         self.cancel_button.setVisible(False)
         self.cancel_button.clicked.connect(self.cancel_operation)
         actions.addWidget(self.cancel_button)
+        self.bin_button = translated(PushButton(FluentIcon.DELETE, ""), "history.open_bin")
+        self.bin_button.setVisible(False)
+        self.bin_button.clicked.connect(open_recycle_bin)
+        actions.addWidget(self.bin_button)
         actions.addStretch(1)
         row.addLayout(actions, 0)
         card.content.addLayout(row)
@@ -344,6 +369,10 @@ class CleanerPage(Page):
         header.addStretch(1)
         self.preview_note = Label(role="caption")
         header.addWidget(self.preview_note)
+        self.all_button = translated(PushButton(FluentIcon.CANCEL, ""), "cleaner.show_all")
+        self.all_button.setVisible(False)
+        self.all_button.clicked.connect(lambda: self.show_category(None))
+        header.addWidget(self.all_button)
         self.explorer_button = translated(
             PushButton(FluentIcon.FOLDER, ""), "common.open_in_explorer"
         )
@@ -400,6 +429,7 @@ class CleanerPage(Page):
         for category in self.service.scanner.categories:
             card = CategoryCard(category)
             card.toggled.connect(self._on_category_toggled)
+            card.show_files.connect(self.show_category)
             self.cards[category.id] = card
         self._relayout_cards()
 
@@ -448,6 +478,8 @@ class CleanerPage(Page):
             return
         self._result = result
         self._advice = None
+        self._only = None
+        self.bin_button.setVisible(False)
         self._excluded.clear()
         self._groups = {group.category_id: group for group in result.groups}
         self._selection = {
@@ -604,11 +636,16 @@ class CleanerPage(Page):
             )
             if report.deleted:
                 key = "cleaner.result_perm" if self._last_permanent else "cleaner.result_body"
+                if self._last_permanent:
+                    counts["space"] = system_free_space()
                 self.info("success", tr(key, **counts), title=tr("cleaner.result_title"))
+                self.status_label.setText(tr(key, **counts))
+                self.bin_button.setVisible(not self._last_permanent)
                 # The hero number becomes an animated "freed" counter.
                 self.selected_size.set_value(0, animated=False)
                 self.selected_size.set_value(report.freed_bytes)
-                self.selected_caption.setText(tr("cleaner.freed", size=counts["size"]))
+                done = "cleaner.freed" if self._last_permanent else "cleaner.moved"
+                self.selected_caption.setText(tr(done, size=counts["size"]))
         if report.restore_point is not None and not report.restore_point.created:
             self.info("warning", tr("cleaner.restore_point_failed"))
         if any(error.startswith((TOO_BIG, BIN_DISABLED)) for error in report.errors):
@@ -688,12 +725,8 @@ class CleanerPage(Page):
             self.info("warning", tr("cleaner.ai_failed"))
             return
         self._advice = advice
-        # Anything the merged verdict marks "keep" is deselected automatically.
-        self._excluded |= {
-            item_id
-            for item_id, verdict in advice.verdicts.items()
-            if verdict.final_risk is RiskLevel.KEEP
-        }
+        doubted = self._cautious()
+        self._excluded |= doubted
         if self._result is not None and self._result.scan_id:
             self.services.db.update_item_verdicts(
                 self._result.scan_id,
@@ -710,6 +743,9 @@ class CleanerPage(Page):
         done = tr("cleaner.ai_done", count=len(advice.verdicts))
         self.status_label.setText(advice.summary or done)
         self.info("success", done)
+        unticked = len(doubted & {item.id for item in self._listed_items()})
+        if unticked:
+            self.info("warning", tr("cleaner.ai_unticked", count=format_count(unticked)))
 
     def _on_advice_failed(self, message: str) -> None:
         self._advising = False
@@ -719,13 +755,47 @@ class CleanerPage(Page):
         self.info("warning", f"{tr('cleaner.ai_failed')} {message}")
 
     # -- selection ------------------------------------------------------
+    def show_category(self, category_id: str | None) -> None:
+        """List the files of one category and bring the list into view."""
+        self._only = category_id
+        self._refresh_plan()
+        if category_id is None:
+            return
+        area = self.findChild(QScrollArea)
+        if area is not None:
+            # The position is known only after the list has been laid out.
+            QTimer.singleShot(
+                0, self, lambda: area.verticalScrollBar().setValue(self.review_card.y())
+            )
+
+    def _cautious(self) -> set[str]:
+        """Items the assistant's verdict leaves unticked until the user ticks them.
+
+        "Keep" always; "review" inside a category the rules call safe.  A category
+        that needs review anyway was ticked by the user knowing that.
+        """
+        advice, result = self._advice, self._result
+        if advice is None or result is None:
+            return set()
+        safe = {key for key, group in self._groups.items() if group.risk is RiskLevel.SAFE}
+        found: set[str] = set()
+        for item in result.items_for(set(self._groups)):
+            verdict = advice.verdicts.get(item.id)
+            if verdict is None:
+                continue
+            if verdict.final_risk is RiskLevel.KEEP or (
+                verdict.final_risk is RiskLevel.REVIEW and item.category_id in safe
+            ):
+                found.add(item.id)
+        return found
+
     def select_safe(self) -> None:
         self._selection = {
             category_id
             for category_id, group in self._groups.items()
             if group.risk is RiskLevel.SAFE and group.has_items
         }
-        self._excluded.clear()
+        self._excluded = self._cautious()
         self._sync_checks()
         self._refresh_plan()
 
@@ -743,7 +813,7 @@ class CleanerPage(Page):
             self._selection.add(category_id)
             group = self._groups.get(category_id)
             if group is not None:
-                self._excluded -= {item.id for item in group.items}
+                self._excluded -= {item.id for item in group.items} - self._cautious()
         else:
             self._selection.discard(category_id)
         self._refresh_plan()
@@ -752,7 +822,19 @@ class CleanerPage(Page):
         if column != 0:
             return
         item_id = row.data(0, Qt.ItemDataRole.UserRole)
-        if row.checkState(0) == Qt.CheckState.Checked:
+        only = self._only
+        if (
+            only is not None
+            and only not in self._selection
+            and row.checkState(0) == Qt.CheckState.Checked
+        ):
+            # Ticking one file of an unticked category selects that file alone.
+            self._selection.add(only)
+            group = self._groups[only]
+            self._excluded |= {item.id for item in group.items}
+            self._excluded.discard(item_id)
+            self.cards[only].set_checked(True)
+        elif row.checkState(0) == Qt.CheckState.Checked:
             self._excluded.discard(item_id)
         else:
             self._excluded.add(item_id)
@@ -800,7 +882,14 @@ class CleanerPage(Page):
     def _refresh_preview(self) -> None:
         self.preview.blockSignals(True)
         self.preview.clear()
-        items = sorted(self._listed_items(), key=lambda item: item.size_bytes, reverse=True)
+        group = self._groups.get(self._only) if self._only else None
+        if group is None or not group.has_items:
+            self._only, group = None, None
+        self.all_button.setVisible(group is not None)
+        listed = group.items if group is not None else self._listed_items()
+        # Files of an unticked category are shown, but none of them is selected.
+        unticked = group is not None and self._only not in self._selection
+        items = sorted(listed, key=lambda item: item.size_bytes, reverse=True)
         advice = self._advice
         for item in items[:PREVIEW_LIMIT]:
             verdict = advice.verdicts.get(item.id) if advice is not None else None
@@ -818,7 +907,9 @@ class CleanerPage(Page):
             row.setFlags(row.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             row.setCheckState(
                 0,
-                Qt.CheckState.Unchecked if item.id in self._excluded else Qt.CheckState.Checked,
+                Qt.CheckState.Unchecked
+                if unticked or item.id in self._excluded
+                else Qt.CheckState.Checked,
             )
             row.setToolTip(0, str(item.path))
             row.setToolTip(3, reason)

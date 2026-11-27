@@ -27,9 +27,9 @@ ProviderName = Literal["mock", "ollama", "groq", "gemini", "openai", "anthropic"
 PROVIDER_LABELS: dict[str, str] = {
     "mock": "Mock (offline, rule-based)",
     "ollama": "Ollama (local model on this PC)",
-    "groq": "Groq (fast cloud inference)",
+    "groq": "Groq",
     "gemini": "Google Gemini",
-    "openai": "OpenAI-compatible (OpenAI, OpenRouter, Ollama, LM Studio)",
+    "openai": "OpenAI / OpenRouter / LM Studio",
     "anthropic": "Anthropic Claude",
 }
 
@@ -113,6 +113,8 @@ class UIConfig(BaseModel):
     language: LanguageCode = "uk"
     animations: bool = True
     start_page: str = "dashboard"
+    #: The "first steps" card on the dashboard was dismissed.
+    welcome_done: bool = False
     #: ``x,y,width,height,maximised`` from the last session.
     window_geometry: str = ""
 

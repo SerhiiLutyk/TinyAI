@@ -9,6 +9,7 @@ from loguru import logger
 from PySide6.QtCore import QThreadPool, QTimer
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
+    CheckBox,
     FluentIcon,
     IndeterminateProgressBar,
     LineEdit,
@@ -189,6 +190,7 @@ class OptimizerPage(Page):
                 onClick=lambda _=False, value=mode: self.set_mode(value),
             )
         self.mode_switch.setCurrentItem(self.mode)
+        mode_row.addWidget(Label("optimizer.power_label", "strong"))
         mode_row.addWidget(self.mode_switch)
         hints = QVBoxLayout()
         hints.setSpacing(0)
@@ -205,6 +207,9 @@ class OptimizerPage(Page):
         header = QHBoxLayout()
         header.addWidget(Label("optimizer.recommendations", "heading"))
         header.addStretch(1)
+        self.select_all_button = translated(PushButton(), "optimizer.select_all")
+        self.select_all_button.clicked.connect(self.toggle_all)
+        header.addWidget(self.select_all_button)
         self.apply_button = translated(
             PrimaryPushButton(FluentIcon.ACCEPT, ""), "optimizer.apply_selected"
         )
@@ -405,8 +410,31 @@ class OptimizerPage(Page):
             if card.checkbox is not None and card.checkbox.isChecked()
         ]
 
+    def _boxes(self) -> list[CheckBox]:
+        return [
+            card.checkbox
+            for card in self.cards
+            if card.checkbox is not None and card.checkbox.isEnabled()
+        ]
+
+    def toggle_all(self) -> None:
+        """Tick everything that can be applied, or untick it all."""
+        boxes = self._boxes()
+        wanted = not all(box.isChecked() for box in boxes)
+        for box in boxes:
+            box.setChecked(wanted)
+
     def _update_apply(self) -> None:
-        self.apply_button.setEnabled(bool(self._selected()) and not self._busy)
+        count = len(self._selected())
+        self.apply_button.setEnabled(bool(count) and not self._busy)
+        text = tr("optimizer.apply_selected")
+        self.apply_button.setText(f"{text} ({count})" if count else text)
+        boxes = self._boxes()
+        self.select_all_button.setVisible(bool(boxes))
+        every = bool(boxes) and all(box.isChecked() for box in boxes)
+        self.select_all_button.setText(
+            tr("optimizer.select_nothing" if every else "optimizer.select_all")
+        )
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy

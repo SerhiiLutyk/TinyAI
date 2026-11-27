@@ -21,13 +21,16 @@ from qfluentwidgets import (
     ColorPickerButton,
     ComboBox,
     DoubleSpinBox,
+    FluentIcon,
     LineEdit,
     ListWidget,
     MessageBox,
     PasswordLineEdit,
     PushButton,
+    SegmentedWidget,
     SpinBox,
     SwitchButton,
+    TransparentPushButton,
 )
 
 from tidyai.ai import (
@@ -55,7 +58,10 @@ from tidyai.ui.widgets.page import Page
 from tidyai.ui.widgets.payload_dialog import PayloadPreviewDialog
 from tidyai.ui.widgets.workers import Worker
 
-PROVIDER_ORDER = ("mock", "ollama", "groq", "gemini", "openai", "anthropic")
+CLOUD_PROVIDERS = ("groq", "gemini", "openai", "anthropic")
+#: The three choices shown first; a service is picked only for the last one.
+AI_MODES = ("off", "local", "cloud")
+_MODE_OF = {"mock": "off", "ollama": "local"}
 THEME_ORDER = ("dark", "light", "system")
 LANGUAGE_ORDER = ("uk", "en")
 
@@ -159,27 +165,31 @@ class SettingsPage(Page):
     def _build_llm_section(self) -> None:
         _card, column = self._card("settings.llm")
 
-        self.provider_combo = ComboBox()
-        for name in PROVIDER_ORDER:
-            self.provider_combo.addItem(PROVIDER_LABELS[name], userData=name)
-        self.provider_combo.setMinimumWidth(300)
-        self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
-        self._row(column, "settings.provider", self.provider_combo, "settings.provider_hint")
+        column.addWidget(Label("settings.ai_question", "body", wrap=True))
+        self.mode_tabs = SegmentedWidget()
+        for mode in AI_MODES:
+            self.mode_tabs.addItem(
+                routeKey=mode,
+                text=tr(f"settings.mode_{mode}"),
+                onClick=lambda _=False, value=mode: self.select_mode(value),
+            )
+        tabs = QHBoxLayout()
+        tabs.addWidget(self.mode_tabs)
+        tabs.addStretch(1)
+        column.addLayout(tabs)
+        self.key_status = Label(role="caption", wrap=True)
+        column.addWidget(self.key_status)
+
+        self.cloud_combo = ComboBox()
+        for name in CLOUD_PROVIDERS:
+            self.cloud_combo.addItem(PROVIDER_LABELS[name], userData=name)
+        self.cloud_combo.setMinimumWidth(300)
+        self.cloud_combo.currentIndexChanged.connect(self._on_cloud_changed)
+        self.cloud_row = self._row(column, "settings.provider", self.cloud_combo)
 
         self.local_card = LocalModelCard(self.services)
         self.local_card.model_chosen.connect(self._use_local_model)
         column.addWidget(self.local_card)
-
-        self.model_edit = LineEdit()
-        self.model_edit.setMinimumWidth(300)
-        self.model_edit.editingFinished.connect(self._persist)
-        self._row(column, "settings.model", self.model_edit)
-
-        self.base_url_edit = LineEdit()
-        self.base_url_edit.setMinimumWidth(300)
-        self.base_url_edit.setPlaceholderText("https://...")
-        self.base_url_edit.editingFinished.connect(self._persist)
-        self._row(column, "settings.base_url", self.base_url_edit)
 
         key_row = QWidget()
         key_layout = QHBoxLayout(key_row)
@@ -193,10 +203,40 @@ class SettingsPage(Page):
         self.save_key_button.clicked.connect(self.save_key)
         key_layout.addWidget(self.key_edit, 1)
         key_layout.addWidget(self.save_key_button, 0)
-        self._row(column, "settings.api_key", key_row, "settings.api_key_hint")
+        self.key_row = self._row(column, "settings.api_key", key_row, "settings.api_key_hint")
 
-        self.key_status = Label(role="caption", wrap=True)
-        column.addWidget(self.key_status)
+        actions = QHBoxLayout()
+        actions.setSpacing(SPACE_S)
+        self.test_button = PushButton(tr("settings.test_connection"))
+        self.test_button.clicked.connect(self.test_connection)
+        self.advanced_button = translated(
+            TransparentPushButton(FluentIcon.SETTING, ""), "settings.advanced"
+        )
+        self.advanced_button.setCheckable(False)
+        self.advanced_button.clicked.connect(self.toggle_advanced)
+        actions.addWidget(self.test_button)
+        actions.addWidget(self.advanced_button)
+        actions.addStretch(1)
+        column.addLayout(actions)
+        self.llm_status = Label(role="caption", wrap=True)
+        column.addWidget(self.llm_status)
+
+        # Rarely needed settings, folded away until asked for.
+        self.advanced = QWidget()
+        self.advanced.setObjectName("transparent")
+        more = QVBoxLayout(self.advanced)
+        more.setContentsMargins(0, 0, 0, 0)
+        more.setSpacing(SPACE_M)
+        self.model_edit = LineEdit()
+        self.model_edit.setMinimumWidth(300)
+        self.model_edit.editingFinished.connect(self._persist)
+        self.model_row = self._row(more, "settings.model", self.model_edit)
+
+        self.base_url_edit = LineEdit()
+        self.base_url_edit.setMinimumWidth(300)
+        self.base_url_edit.setPlaceholderText("https://...")
+        self.base_url_edit.editingFinished.connect(self._persist)
+        self.url_row = self._row(more, "settings.base_url", self.base_url_edit)
 
         self.timeout_spin = DoubleSpinBox()
         self.timeout_spin.setRange(5.0, 300.0)
@@ -204,29 +244,27 @@ class SettingsPage(Page):
         self.timeout_spin.setSingleStep(5.0)
         self.timeout_spin.setMinimumWidth(130)
         self.timeout_spin.valueChanged.connect(self._persist)
-        self._row(column, "settings.timeout", self.timeout_spin)
+        self.timeout_row = self._row(more, "settings.timeout", self.timeout_spin)
 
         self.offline_switch = SwitchButton()
         self.offline_switch.checkedChanged.connect(self._on_offline_changed)
-        self._row(column, "settings.offline_mode", self.offline_switch, "settings.offline_hint")
+        self._row(more, "settings.offline_mode", self.offline_switch, "settings.offline_hint")
 
         self.preview_switch = SwitchButton()
         self.preview_switch.checkedChanged.connect(self._persist)
-        self._row(column, "settings.always_preview", self.preview_switch)
+        self._row(more, "settings.always_preview", self.preview_switch)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(SPACE_S)
-        self.test_button = PushButton(tr("settings.test_connection"))
-        self.test_button.clicked.connect(self.test_connection)
         self.preview_button = PushButton(tr("settings.preview_payload"))
         self.preview_button.clicked.connect(self.show_payload)
-        actions.addWidget(self.test_button)
-        actions.addWidget(self.preview_button)
-        actions.addStretch(1)
-        column.addLayout(actions)
+        shown = QHBoxLayout()
+        shown.addWidget(self.preview_button)
+        shown.addStretch(1)
+        more.addLayout(shown)
+        self.advanced.setVisible(False)
+        column.addWidget(self.advanced)
 
-        self.llm_status = Label(role="caption", wrap=True)
-        column.addWidget(self.llm_status)
+    def toggle_advanced(self) -> None:
+        self.advanced.setVisible(self.advanced.isHidden())
 
     def _build_privacy_section(self) -> None:
         _card, column = self._card("settings.privacy")
@@ -385,7 +423,8 @@ class SettingsPage(Page):
             privacy = self.config.privacy
             safety = self.config.safety
             ui = self.config.ui
-            self.provider_combo.setCurrentIndex(self._index_of(PROVIDER_ORDER, llm.provider))
+            if llm.provider in CLOUD_PROVIDERS:
+                self.cloud_combo.setCurrentIndex(CLOUD_PROVIDERS.index(llm.provider))
             self.model_edit.setText(llm.model)
             self.base_url_edit.setText(llm.base_url)
             self.timeout_spin.setValue(llm.timeout_s)
@@ -437,11 +476,15 @@ class SettingsPage(Page):
 
     def _update_provider_enabled(self) -> None:
         provider = self.config.llm.provider
-        for widget in (self.model_edit, self.base_url_edit):
-            widget.setEnabled(provider != "mock")
+        mode = _MODE_OF.get(provider, "cloud")
+        self.mode_tabs.setCurrentItem(mode)
         for widget in (self.key_edit, self.save_key_button):
-            widget.setEnabled(provider not in ("mock", "ollama"))
-        self.local_card.setVisible(provider == "ollama")
+            widget.setEnabled(mode == "cloud")
+        for widget in (self.cloud_row, self.key_row):
+            widget.setVisible(mode == "cloud")
+        for widget in (self.model_row, self.url_row, self.timeout_row, self.test_button):
+            widget.setVisible(mode != "off")
+        self.local_card.setVisible(mode == "local")
 
     def _use_local_model(self, model: str) -> None:
         self.model_edit.setText(model)
@@ -464,7 +507,6 @@ class SettingsPage(Page):
         safety = self.config.safety
         ui = self.config.ui
 
-        llm.provider = self._combo_value(self.provider_combo, llm.provider)  # type: ignore[assignment]
         llm.model = self.model_edit.text().strip() or DEFAULT_MODELS[llm.provider]
         llm.base_url = self.base_url_edit.text().strip()
         llm.timeout_s = float(self.timeout_spin.value())
@@ -494,10 +536,18 @@ class SettingsPage(Page):
         self.saved_label.setText(tr("settings.saved"))
 
     # -- actions --------------------------------------------------------
-    def _on_provider_changed(self) -> None:
-        if self._loading:
+    def select_mode(self, mode: str) -> None:
+        """No model, a model on this PC, or an internet service."""
+        if mode == _MODE_OF.get(self.config.llm.provider, "cloud"):
             return
-        provider = self._combo_value(self.provider_combo, "mock")
+        cloud = self._combo_value(self.cloud_combo, CLOUD_PROVIDERS[0])
+        self.set_provider({"off": "mock", "local": "ollama"}.get(mode, cloud))
+
+    def _on_cloud_changed(self) -> None:
+        if not self._loading:
+            self.set_provider(self._combo_value(self.cloud_combo, CLOUD_PROVIDERS[0]))
+
+    def set_provider(self, provider: str) -> None:
         llm = self.config.llm
         llm.provider = provider  # type: ignore[assignment]
         llm.model = DEFAULT_MODELS.get(provider, llm.model)
@@ -742,6 +792,8 @@ class SettingsPage(Page):
         self.add_root_button.setText(tr("settings.add_folder"))
         self.remove_root_button.setText(tr("settings.remove_folder"))
         self.reset_button.setText(tr("settings.reset_defaults"))
+        for mode in AI_MODES:
+            self.mode_tabs.widget(mode).setText(tr(f"settings.mode_{mode}"))
         for index, name in enumerate(THEME_ORDER):
             self.theme_combo.setItemText(index, tr(f"settings.theme_{name}"))
         self._refresh_key_status()
