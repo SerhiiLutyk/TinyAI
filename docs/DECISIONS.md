@@ -337,3 +337,10 @@ areas, cloud folders and live browser profiles stay refused.
 The candidates and every figure come from the scan and the local knowledge base.
 The model receives at most the usual anonymised candidate list and may only make
 a verdict stricter.  Nothing is selected or deleted without the user.
+
+## D-048 — Four scan threads and no cycle collection while scanning
+
+Measured on an SSD with 1.4 million files and a warm cache, three runs each: the
+old settings took 17.7-18.3 s and the new ones 17.1-17.7 s, with about a quarter
+less processor time.
+Reading the NTFS file table would be faster still but needs administrator rights.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import stat
 import threading
@@ -22,7 +23,7 @@ from tidyai.ai.plan import build_explain_prompt
 from tidyai.ai.prompt import Prompt
 from tidyai.analyzer import AnalyzerService, Rect, describe, drive, knowledge, scan_tree, squarify
 from tidyai.analyzer.insight import Finding, biggest, investigate, known_safe
-from tidyai.analyzer.scan import remove_node
+from tidyai.analyzer.scan import _collector_paused, remove_node
 from tidyai.analyzer.service import remove_forever
 from tidyai.app import acquire_instance
 from tidyai.core.config import LLMConfig, PrivacyConfig
@@ -149,7 +150,7 @@ def test_threaded_scan_counts_everything_once(tmp_path: Path, threads: int) -> N
     assert not scan.cancelled
 
 
-@pytest.mark.parametrize(("penalty", "wanted"), [(False, 8), (True, 2), (None, 4)])
+@pytest.mark.parametrize(("penalty", "wanted"), [(False, 4), (True, 2), (None, 4)])
 def test_thread_count_follows_the_drive(
     monkeypatch: pytest.MonkeyPatch, penalty: bool | None, wanted: int
 ) -> None:
@@ -775,3 +776,25 @@ def test_folders_with_real_data_are_not_called_caches(monkeypatch: pytest.Monkey
         assert describe(path, is_dir=True).risk is not RiskLevel.SAFE, path
     # A real cache inside them is still recognised.
     assert describe(package / "GPUCache", is_dir=True).risk is RiskLevel.SAFE
+
+
+def test_collector_is_paused_only_during_the_scan(home: Path) -> None:
+    seen: list[bool] = []
+
+    def watch(_progress: object) -> None:  # pragma: no cover - small trees finish fast
+        seen.append(gc.isenabled())
+
+    assert gc.isenabled()
+    scan_tree(home, progress=watch)
+    assert gc.isenabled() and not any(seen)
+    with pytest.raises(RuntimeError), _collector_paused():
+        assert not gc.isenabled()
+        raise RuntimeError
+    assert gc.isenabled()
+    # A caller who had switched it off keeps it off.
+    gc.disable()
+    try:
+        scan_tree(home)
+        assert not gc.isenabled()
+    finally:
+        gc.enable()

@@ -1,7 +1,8 @@
 """Read-only size scan that builds a browsable tree with bounded memory.
 
-Almost all of the time goes into Windows opening folders, so several threads
-walk the tree at once (the interpreter lock is released during those calls).
+Much of the time goes into Windows opening folders, so a few threads walk the
+tree at once (the interpreter lock is released during those calls).  More than a
+few only compete for that lock.
 Every folder keeps all its sub-folders but only its largest files; the rest are
 added up as one "other files" figure.  Links and junctions are never followed,
 so nothing is counted twice and the walk cannot loop.
@@ -9,11 +10,13 @@ so nothing is counted twice and the walk cannot loop.
 
 from __future__ import annotations
 
+import gc
 import heapq
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from operator import itemgetter
 from pathlib import Path
@@ -200,6 +203,22 @@ def _list_folder(
     return folders
 
 
+@contextmanager
+def _collector_paused() -> Iterator[None]:
+    """Stop Python's cycle collector while the tree is built.
+
+    A scan creates millions of objects that all stay alive, so every collection
+    would walk the growing tree again and find nothing.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
 def scan_tree(
     root: Path,
     *,
@@ -209,6 +228,17 @@ def scan_tree(
     threads: int | None = None,
 ) -> DiskScan:
     """Walk ``root`` and aggregate sizes.  Nothing is modified."""
+    with _collector_paused():
+        return _scan(root, progress, cancel, files_per_folder, threads)
+
+
+def _scan(
+    root: Path,
+    progress: Callable[[AnalyzeProgress], None] | None,
+    cancel: threading.Event | None,
+    files_per_folder: int,
+    threads: int | None,
+) -> DiskScan:
     started = time.monotonic()
     top = DiskNode(name=str(root), is_dir=True, base=root)
     walk = _Walk(top, str(root), cancel)

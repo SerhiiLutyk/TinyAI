@@ -8,7 +8,7 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
-SOLID_STATE_THREADS = 8
+SOLID_STATE_THREADS = 4
 #: A spinning disk gets slower when its head jumps between many folders.
 ROTATIONAL_THREADS = 2
 UNKNOWN_THREADS = 4
