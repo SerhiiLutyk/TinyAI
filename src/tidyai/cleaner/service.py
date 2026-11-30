@@ -129,6 +129,7 @@ class CleanerService:
         if not dry_run and self.require_restore_point:
             restore_result = self._restore_point_once()
 
+        kept = self.db.kept_paths()
         freed = 0
         deleted = 0
         skipped = 0
@@ -140,7 +141,7 @@ class CleanerService:
                 cancelled = True
                 break
             self._emit(progress, index, total, str(item.path), freed)
-            reason = self._revalidate(item)
+            reason = "user_keep" if kept.protects(item.path) else self._revalidate(item)
             if reason is None and not permanent and self._recycle_guard is not None:
                 reason = self._recycle_guard(item.path, item.size_bytes)
             if reason is not None:

@@ -353,3 +353,41 @@ the rules call safe.  AI settings start with three choices (none, this PC,
 internet); the rest is under "Advanced".  The dashboard names one next step and
 treats a drive as full only when under 15 % and under 50 GB are free.  Moving to
 the Recycle Bin is never reported as freed space.
+
+## D-050 — The user's word is stored and enforced
+
+Right-click records "always keep", "needs a look" or "safe to delete" per path.
+"Keep" blocks deleting the item, anything inside it and any folder holding it,
+in the cleaner and on the disk page.  The other two only teach the model; no
+answer loosens a rule.
+
+## D-051 — A local classifier written from scratch, off by default
+
+Multinomial logistic regression over path tokens and a size bucket, in plain
+Python (no new dependency).  It is trained on the user's decisions, earlier
+search results and a short invented list of things to keep.  It may only make a
+verdict stricter and only above 80 % confidence.
+
+It is examined by five-fold cross-validation over branches of the folder tree.
+On this PC's data on 30.11.2026 (1421 scan examples, no user decisions yet):
+62 % accuracy against a 57 % baseline, and 71 % of not-safe items called safe.
+A split by single files reports 100 %, which only shows that neighbouring files
+give each other away: three folders hold most of the data.  The model therefore
+says it is of little use until there is more varied, human-labelled data.
+
+## D-052 — Better data rather than a cleverer formula
+
+Down-weighting crowded folders and dropping folder tokens were both tried on the
+same data and did not help on unseen branches (64.4 % and 57.6 % mean accuracy
+against 64.8 %, twelve splits).  Instead the settings card offers to label files
+one at a time, taking turns between folders and including the user's own ones.
+
+## D-053 — A sample of the whole disk, labelled by the rules
+
+Up to about 5 000 files, three per folder, weight 0.15.  Measured on 30.11.2026,
+four splits, unseen branches.  Disk sample: accuracy 46 % before and 91 % after,
+not-safe items called safe 47 % and 3 %.  Search results: those mistakes fell
+from 61 % to 6 %, but accuracy fell from 64 % to 43 % and confident false alarms
+rose from 2 % to 6 %.  Weights 0.05, 0.15, 0.4 and 1 were compared on these same
+splits, so the figures are somewhat optimistic.  The labels come from the rules:
+this teaches the model to generalise them, not to know better than they do.

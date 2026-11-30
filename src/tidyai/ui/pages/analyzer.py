@@ -58,8 +58,10 @@ from tidyai.analyzer.scan import (
     scan_tree,
 )
 from tidyai.core.container import Services
+from tidyai.core.decisions import path_key
 from tidyai.core.i18n import tr
-from tidyai.core.utils import format_bytes, format_count, open_in_explorer, shorten_path
+from tidyai.core.utils import format_bytes, format_count, open_in_explorer, shorten_path, wrappable
+from tidyai.safety import merge_verdict
 from tidyai.ui.theme import RISK_COLORS, SPACE_M, SPACE_S
 from tidyai.ui.widgets.admin import AdminButton
 from tidyai.ui.widgets.cards import (
@@ -72,6 +74,7 @@ from tidyai.ui.widgets.cards import (
     translated,
 )
 from tidyai.ui.widgets.charts import MiniBar
+from tidyai.ui.widgets.decision_menu import decision_menu
 from tidyai.ui.widgets.disk_list import (
     COLOR_ROLE,
     FRACTION_ROLE,
@@ -485,7 +488,6 @@ class AnalyzerPage(Page):
         head.addLayout(titles, 1)
         card.content.addLayout(head)
         self.meta_label = Label(role="caption", wrap=True)
-        self.meta_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         body.addWidget(self.meta_label)
 
         self.verdict_box = Card(padding=12, name="inset")
@@ -961,7 +963,24 @@ class AnalyzerPage(Page):
                 triggered=self.delete_current_forever,
             )
         )
+        menu.addMenu(decision_menu(menu, lambda verdict: self.decide([node], verdict)))
         return menu
+
+    def decide(self, nodes: list[DiskNode], verdict: str | None) -> None:
+        """Store (or forget) what the user thinks about these items."""
+        for node in nodes:
+            if verdict is None:
+                self.services.db.remove_decision(str(node.path))
+            else:
+                self.services.db.set_decision(
+                    str(node.path),
+                    verdict,
+                    size_bytes=node.size,
+                    rule_risk=self.service.info(node).risk.value,
+                )
+        if self.current is not None:
+            self._show_item(self.current)
+        self.info("success", tr("decision.saved" if verdict else "decision.forgotten"))
 
     def selection_menu(self, *, marked: bool = False) -> RoundMenu:
         """What can be done with several selected or ticked items together."""
@@ -970,6 +989,8 @@ class AnalyzerPage(Page):
         forever = self.delete_marked_forever if marked else self.delete_current_forever
         menu.addAction(Action(FluentIcon.DELETE, tr("analyzer.recycle"), triggered=recycle))
         menu.addAction(Action(FluentIcon.CLOSE, tr("analyzer.delete_forever"), triggered=forever))
+        nodes = list(self.marked.values()) if marked else list(self.chosen)
+        menu.addMenu(decision_menu(menu, lambda verdict: self.decide(nodes, verdict)))
         return menu
 
     def _show_menu(self, table: TreeWidget, point: QPoint) -> None:
@@ -1061,7 +1082,7 @@ class AnalyzerPage(Page):
         self.size_label.setVisible(True)
         self.name_label.setText(tr("analyzer.selected", count=len(self.chosen)))
         self.size_label.setText(format_bytes(sum(node.size for node in targets)))
-        self.meta_label.setText(self._names(targets))
+        self.meta_label.setText(wrappable(self._names(targets)))
         self.meta_label.setToolTip("")
         clear_layout(self._chat)
         self._chat.addStretch(1)
@@ -1099,7 +1120,8 @@ class AnalyzerPage(Page):
             if fill == OTHER_COLOR and not node.is_dir:
                 fill = type_color(node.extension)
             self.item_icon.setPixmap(kind_icon(glyph, fill).pixmap(40, 40))
-            self.name_label.setText(node.name)
+            self.name_label.setText(wrappable(node.name))
+            self.name_label.setToolTip(node.name)
             self.size_label.setText(format_bytes(node.size))
             details = [shorten_path(node.path, parts=4)]
             if node.parent is not None:
@@ -1107,10 +1129,28 @@ class AnalyzerPage(Page):
                 if node.is_dir:
                     share += " · " + tr("common.files", count=format_count(node.files))
                 details.append(share)
-            self.meta_label.setText("\n".join(details))
+            self.meta_label.setText(wrappable("\n".join(details)))
             self.meta_label.setToolTip(str(node.path))
-            self.badge.set_risk(info.risk.value)
-            self.note_label.setText(info.text(self.services.config.ui.language))
+            level, notes = info.risk, [info.text(self.services.config.ui.language)]
+            if (opinion := self.services.model_opinion(node.path, node.size)) is not None:
+                level = merge_verdict(level, opinion[0])
+                verdict = tr(f"risk.{opinion[0].value}")
+                notes.append(tr("ml.says", verdict=verdict, percent=f"{opinion[1]:.0%}"))
+            mine = next(
+                (
+                    d.verdict
+                    for d in self.services.db.list_decisions()
+                    if path_key(d.path) == path_key(node.path)
+                ),
+                None,
+            )
+            if self.services.db.kept_paths().protects(node.path):
+                mine = "keep"
+            if mine is not None:
+                level = merge_verdict(level, mine)
+                notes.append(tr("decision.yours", verdict=tr(f"risk.{mine}")))
+            self.badge.set_risk(level.value)
+            self.note_label.setText(wrappable("\n".join(notes)))
         self._render_chat()
         self._update_buttons()
 
@@ -1210,7 +1250,7 @@ class AnalyzerPage(Page):
         refused = [item for item in checks if not item[1].allowed]
         if not allowed:
             reason = self._explain_block(refused[0][1].reason)
-            self.blocked_label.setText(reason)
+            self.blocked_label.setText(wrappable(reason))
             self.info("warning", reason)
             return
         if not self._confirm_removal(allowed, refused, permanent):
@@ -1423,7 +1463,7 @@ class AnalyzerPage(Page):
     def _bubble(self, text: str, *, mine: bool, risk: str = "") -> None:
         bubble = Card(padding=10, name="bubbleUser" if mine else "bubbleAi")
         bubble.content.addWidget(Label("assistant.you" if mine else "assistant.ai", "accent"))
-        body = Label(role="body", text=text, wrap=True)
+        body = Label(role="body", text=wrappable(text), wrap=True)
         body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         bubble.content.addWidget(body)
         if risk:

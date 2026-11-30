@@ -7,9 +7,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-from PySide6.QtCore import Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QPoint, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
@@ -20,12 +21,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from qfluentwidgets import (
+    Action,
     CheckBox,
     FluentIcon,
     MessageBox,
     PrimaryPushButton,
     ProgressBar,
     PushButton,
+    RoundMenu,
     TransparentPushButton,
     TreeWidget,
 )
@@ -43,6 +46,7 @@ from tidyai.cleaner import (
     build_categories,
 )
 from tidyai.core.container import Services
+from tidyai.core.decisions import KeptPaths, path_key
 from tidyai.core.events import CleanProgress, ScanProgress
 from tidyai.core.i18n import tr
 from tidyai.core.recyclebin import BIN_DISABLED, TOO_BIG, recycle_block_reason
@@ -54,7 +58,7 @@ from tidyai.core.utils import (
     shorten_path,
     system_free_space,
 )
-from tidyai.safety import RiskLevel
+from tidyai.safety import RiskLevel, merge_verdict
 from tidyai.ui.theme import NEUTRAL, RISK_COLORS, RISK_ICONS, SPACE_M, SPACE_S
 from tidyai.ui.widgets.admin import AdminButton
 from tidyai.ui.widgets.cards import (
@@ -68,6 +72,7 @@ from tidyai.ui.widgets.cards import (
     RiskBadge,
     translated,
 )
+from tidyai.ui.widgets.decision_menu import decision_menu
 from tidyai.ui.widgets.dialogs import confirm_permanent
 from tidyai.ui.widgets.page import Page, align_headers
 from tidyai.ui.widgets.payload_dialog import confirm_payload
@@ -201,6 +206,9 @@ class CleanerPage(Page):
         self._selection: set[str] = set()
         self._excluded: set[str] = set()
         self._advice: Advice | None = None
+        #: Item id to the user's own verdict, and to the local model's opinion.
+        self._mine: dict[str, RiskLevel] = {}
+        self._opinions: dict[str, tuple[RiskLevel, float]] = {}
         #: When set, the list below shows this category only.
         self._only: str | None = None
         self._advising = False
@@ -401,6 +409,9 @@ class CleanerPage(Page):
             lambda: self.explorer_button.setEnabled(bool(self.preview.selectedItems()))
         )
         self.preview.itemDoubleClicked.connect(lambda *_: self.open_selected())
+        self.preview.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.preview.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.preview.customContextMenuRequested.connect(self._show_preview_menu)
 
         self.stack = QStackedWidget()
         self.stack.addWidget(
@@ -487,6 +498,8 @@ class CleanerPage(Page):
         }
         for category_id, card in self.cards.items():
             card.set_group(self._groups.get(category_id))
+        self._read_opinions()
+        self._excluded = self._cautious()
         self._sync_checks()
         self._refresh_plan()
         if result.cancelled:
@@ -769,25 +782,90 @@ class CleanerPage(Page):
             )
 
     def _cautious(self) -> set[str]:
-        """Items the assistant's verdict leaves unticked until the user ticks them.
+        """Items left unticked until the user ticks them: doubted or kept.
 
         "Keep" always; "review" inside a category the rules call safe.  A category
         that needs review anyway was ticked by the user knowing that.
         """
         advice, result = self._advice, self._result
-        if advice is None or result is None:
+        if result is None:
             return set()
         safe = {key for key, group in self._groups.items() if group.risk is RiskLevel.SAFE}
-        found: set[str] = set()
+        found = self._kept_ids()
         for item in result.items_for(set(self._groups)):
-            verdict = advice.verdicts.get(item.id)
-            if verdict is None:
-                continue
-            if verdict.final_risk is RiskLevel.KEEP or (
-                verdict.final_risk is RiskLevel.REVIEW and item.category_id in safe
+            doubts = []
+            if advice is not None and (verdict := advice.verdicts.get(item.id)) is not None:
+                doubts.append(verdict.final_risk)
+            if item.id in self._opinions:
+                doubts.append(self._opinions[item.id][0])
+            if item.id in self._mine:
+                doubts.append(self._mine[item.id])
+            if RiskLevel.KEEP in doubts or (
+                RiskLevel.REVIEW in doubts and item.category_id in safe
             ):
                 found.add(item.id)
         return found
+
+    def _kept_ids(self) -> set[str]:
+        return {key for key, verdict in self._mine.items() if verdict is RiskLevel.KEEP}
+
+    def _read_opinions(self) -> None:
+        """Match the found items with the user's decisions and the local model."""
+        self._mine, self._opinions = {}, {}
+        if self._result is None:
+            return
+        decisions = self.services.db.list_decisions()
+        kept = KeptPaths(d.path for d in decisions if d.verdict == "keep")
+        exact = {path_key(d.path): RiskLevel(d.verdict) for d in decisions}
+        for item in self._result.items_for(set(self._groups)):
+            if kept.protects(item.path):
+                self._mine[item.id] = RiskLevel.KEEP
+            elif (mine := exact.get(path_key(item.path))) is not None:
+                self._mine[item.id] = mine
+            opinion = self.services.model_opinion(item.path, item.size_bytes)
+            if opinion is not None:
+                self._opinions[item.id] = opinion
+
+    def decide(self, item_ids: list[str], verdict: str | None) -> None:
+        """Store (or forget) the user's verdict about listed items."""
+        if self._result is None:
+            return
+        chosen = set(item_ids)
+        for item in self._result.items_for(set(self._groups)):
+            if item.id not in chosen:
+                continue
+            if verdict is None:
+                self.services.db.remove_decision(str(item.path))
+            else:
+                self.services.db.set_decision(
+                    str(item.path),
+                    verdict,
+                    size_bytes=item.size_bytes,
+                    rule_risk=self._rule_risk(item).value,
+                )
+        self._read_opinions()
+        # An answer that allows deleting ticks nothing by itself.
+        self._excluded |= chosen & self._cautious()
+        self._refresh_plan()
+        self.info("success", tr("decision.saved" if verdict else "decision.forgotten"))
+
+    def _show_preview_menu(self, point: QPoint) -> None:
+        row = self.preview.itemAt(point)
+        if row is None or self._busy:
+            return
+        if not row.isSelected():
+            self.preview.setCurrentItem(row)
+        ids = [r.data(0, Qt.ItemDataRole.UserRole) for r in self.preview.selectedItems()]
+        menu = RoundMenu(parent=self)
+        menu.addAction(
+            Action(
+                FluentIcon.FOLDER,
+                tr("common.open_in_explorer"),
+                triggered=self.open_selected,
+            )
+        )
+        menu.addMenu(decision_menu(menu, lambda verdict: self.decide(ids, verdict)))
+        menu.exec(self.preview.viewport().mapToGlobal(point))
 
     def select_safe(self) -> None:
         self._selection = {
@@ -814,6 +892,7 @@ class CleanerPage(Page):
             group = self._groups.get(category_id)
             if group is not None:
                 self._excluded -= {item.id for item in group.items} - self._cautious()
+                self._excluded |= self._kept_ids()
         else:
             self._selection.discard(category_id)
         self._refresh_plan()
@@ -822,6 +901,10 @@ class CleanerPage(Page):
         if column != 0:
             return
         item_id = row.data(0, Qt.ItemDataRole.UserRole)
+        if item_id in self._kept_ids() and row.checkState(0) == Qt.CheckState.Checked:
+            self.info("warning", tr("decision.kept_hint"))
+            QTimer.singleShot(0, self, self._refresh_plan)
+            return
         only = self._only
         if (
             only is not None
@@ -847,7 +930,8 @@ class CleanerPage(Page):
         return self._result.items_for(self._selection)
 
     def _selected_items(self) -> tuple[CleanItem, ...]:
-        return tuple(item for item in self._listed_items() if item.id not in self._excluded)
+        skipped = self._excluded | self._kept_ids()
+        return tuple(item for item in self._listed_items() if item.id not in skipped)
 
     def open_selected(self) -> None:
         rows = self.preview.selectedItems()
@@ -893,8 +977,20 @@ class CleanerPage(Page):
         advice = self._advice
         for item in items[:PREVIEW_LIMIT]:
             verdict = advice.verdicts.get(item.id) if advice is not None else None
-            risk = (verdict.final_risk if verdict else self._rule_risk(item)).value
-            reason = verdict.reason if verdict else tr(f"risk.{risk}_desc")
+            level = verdict.final_risk if verdict else self._rule_risk(item)
+            reason = verdict.reason if verdict else ""
+            if item.id in self._opinions:
+                opinion, sure = self._opinions[item.id]
+                if (stricter := merge_verdict(level, opinion)) is not level:
+                    level = stricter
+                    reason = tr(
+                        "ml.says", verdict=tr(f"risk.{opinion.value}"), percent=f"{sure:.0%}"
+                    )
+            if (mine := self._mine.get(item.id)) is not None:
+                level = merge_verdict(level, mine)
+                reason = tr("decision.yours", verdict=tr(f"risk.{mine.value}"))
+            risk = level.value
+            reason = reason or tr(f"risk.{risk}_desc")
             row = QTreeWidgetItem(
                 [
                     shorten_path(item.path, parts=2),

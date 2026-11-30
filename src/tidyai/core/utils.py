@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +30,31 @@ def format_bytes(size: int | float, *, decimals: int = 1) -> str:
             return f"{value:.{decimals}f} {unit}"
         value /= 1024.0
     return f"{value:.{decimals}f} {units[-1]}"  # pragma: no cover - unreachable
+
+
+#: Characters a label may show before it needs a place to break the line.
+_LONG_WORD = 16
+_SOFT_BREAK = "\u200b"
+_AFTER_SEPARATOR = re.compile(r"([\\/_.\-])")
+
+
+def wrappable(text: str) -> str:
+    """Let a narrow label break long paths and names; short words stay untouched.
+
+    Qt wraps only at spaces, so one long file name would widen the whole panel.
+    Invisible break points are added after separators and, failing that, every
+    few characters.  For display only: the result is not a usable path.
+    """
+
+    def split(match: re.Match[str]) -> str:
+        pieces = _AFTER_SEPARATOR.sub(rf"\1{_SOFT_BREAK}", match.group(0)).split(_SOFT_BREAK)
+        return _SOFT_BREAK.join(
+            piece[start : start + _LONG_WORD]
+            for piece in pieces
+            for start in range(0, len(piece), _LONG_WORD)
+        )
+
+    return re.sub(rf"\S{{{_LONG_WORD + 1},}}", split, text)
 
 
 def format_count(value: int) -> str:

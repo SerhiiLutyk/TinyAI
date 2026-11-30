@@ -122,3 +122,13 @@ def test_logging_works_without_a_console(tmp_path: Path, monkeypatch: pytest.Mon
     finally:
         logger.remove()
         reset_logging()
+
+
+def test_wrappable_only_touches_long_words() -> None:
+    assert utils.wrappable("Це звичайне речення, його не чіпаємо.") == (
+        "Це звичайне речення, його не чіпаємо."
+    )
+    long = "C:\\Windows\\System32\\DriverStore\\" + "a" * 45
+    broken = utils.wrappable(long)
+    assert broken.replace("\u200b", "") == long
+    assert max(len(part) for part in broken.split("\u200b")) <= 20
